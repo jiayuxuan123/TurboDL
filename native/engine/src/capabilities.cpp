@@ -30,6 +30,7 @@ std::string report() {
     out+=",\"http3_compiled\":"+std::string(boolean(info->features&CURL_VERSION_HTTP3));
     out+=",\"parallel_ranges\":true,\"sqlite_checkpoints\":true,\"disjoint_extent_recovery\":true";
     out+=",\"buffer_admission\":true,\"shared_request_admission\":true";
+    out+=",\"dynamic_work_units\":true,\"tail_hedging\":true,\"aimd_recovery\":true,\"insecure_tls\":true";
 #ifdef TD_WITH_BITTORRENT
     out+=",\"bittorrent\":true,\"magnet\":true";
 #else

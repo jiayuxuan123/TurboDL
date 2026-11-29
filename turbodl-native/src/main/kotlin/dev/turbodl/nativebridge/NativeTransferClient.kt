@@ -27,10 +27,12 @@ class NativeTransferClient(
         val sshPrivateKey: String = "",
         val dohUrl: String = "",
         val httpVersion: Int = 0,
+        val insecureTls: Boolean = false,
     ) {
         internal fun encoded() = arrayOf(username,password,proxy,caBundle,sshKnownHosts,sshPublicKey,sshPrivateKey,dohUrl)
             .map(String::encodeToByteArray).toTypedArray()
-        override fun toString() = "Network(httpVersion=$httpVersion, credentials=<redacted>)"
+        internal fun encodedHttpVersion(): Int = (httpVersion and 0xFF) or (if (insecureTls) 0x100 else 0)
+        override fun toString() = "Network(httpVersion=$httpVersion, insecureTls=$insecureTls, credentials=<redacted>)"
     }
 
     data class Policy(
@@ -119,7 +121,7 @@ class NativeTransferClient(
             stableKey.encodeToByteArray(),expectedSha256?.encodeToByteArray(),
             entries.map { it.key.encodeToByteArray() }.toTypedArray(),entries.map { it.value.encodeToByteArray() }.toTypedArray(),
             policy.connections,policy.requestWindowBytes,policy.connectTimeoutMs,policy.readTimeoutMs,
-            network.encoded(),network.httpVersion,policy.retries,policy.maxConnectionsPerHost,policy.cooldownGroup.encodeToByteArray())
+            network.encoded(),network.encodedHttpVersion(),policy.retries,policy.maxConnectionsPerHost,policy.cooldownGroup.encodeToByteArray())
     }
 
     class HttpSource(val url: String, val headers: Map<String, String> = emptyMap())
@@ -159,7 +161,7 @@ class NativeTransferClient(
             entries.map { it.key.encodeToByteArray() }.toTypedArray(),
             entries.map { it.value.encodeToByteArray() }.toTypedArray(),
             policy.connections, policy.requestWindowBytes, policy.connectTimeoutMs, policy.readTimeoutMs,
-            network.encoded(), network.httpVersion, policy.retries, policy.maxConnectionsPerHost,
+            network.encoded(), network.encodedHttpVersion(), policy.retries, policy.maxConnectionsPerHost,
             policy.cooldownGroup.encodeToByteArray(), representationId?.encodeToByteArray(),
             media.protocol.code, media.parallelSegments, media.maximumBandwidth, media.maximumSegmentBytes,
             media.audioLanguage?.encodeToByteArray(), media.videoRepresentation?.encodeToByteArray(),
@@ -213,7 +215,7 @@ class NativeTransferClient(
             primaryHeaders.map { it.key.encodeToByteArray() }.toTypedArray(),
             primaryHeaders.map { it.value.encodeToByteArray() }.toTypedArray(),
             policy.connections, policy.requestWindowBytes, policy.connectTimeoutMs, policy.readTimeoutMs,
-            network.encoded(), network.httpVersion, policy.retries, policy.maxConnectionsPerHost,
+            network.encoded(), network.encodedHttpVersion(), policy.retries, policy.maxConnectionsPerHost,
             policy.cooldownGroup.encodeToByteArray(), knownSize ?: -1, slice?.offset ?: 0,
             slice?.length ?: 0, maximumBytes, representationId?.encodeToByteArray(),
             mirrors.map { it.url.encodeToByteArray() }.toTypedArray(),

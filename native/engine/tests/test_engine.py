@@ -110,7 +110,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.send_response(302);self.send_header('Content-Length','0');self.send_header('Location','/file');self.end_headers();return
         payload=DATA
         if self.path=='/small-slow-first':payload=DATA[:49152]
-        if self.path in ('/wide-range','/uniform-tail'):payload=self.server.wide_payload
+        if self.path in ('/wide-range','/uniform-tail','/quark-throttle','/recover-503'):payload=self.server.wide_payload
         etag='"fixture-v1"'
         if self.path=='/changed':payload=bytes(b^0x5a for b in DATA);etag='"fixture-v2"'
         request_range=self.headers.get('Range')
@@ -138,11 +138,23 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 self.server.disconnect_attempts[start]=tries+1
             if tries==0:
                 self.close_connection=True;return
+        if self.path=='/recover-503' and start>0:
+            with self.lock:
+                reject=self.server.recover_503_count<self.server.recover_503_limit
+                if reject:self.server.recover_503_count+=1
+            if reject:
+                self.send_response(503);self.send_header('Content-Length','0');self.end_headers();return
         straggler=False
+        quark_throttled=False
         if self.path=='/straggler' and len(body)>32768:
             with self.lock:
                 if not hasattr(self.server,'straggler_socket'):self.server.straggler_socket=self.client_address
                 straggler=self.server.straggler_socket==self.client_address
+        if self.path=='/quark-throttle' and start>0 and len(body)>=65536:
+            with self.lock:
+                if not hasattr(self.server,'quark_throttled_socket'):
+                    self.server.quark_throttled_socket=self.client_address
+                quark_throttled=self.server.quark_throttled_socket==self.client_address
         self.send_response(206 if ranged else 200)
         self.send_header('Content-Length',str(len(body)))
         self.send_header('Accept-Ranges','bytes')
@@ -239,6 +251,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     # Near-uniform per-connection pacing (slow tail is only ~1.33x slower,
                     # below the old 1.5x cutoff) to verify idle peers still split it.
                     time.sleep(.024 if start>=(len(payload)//2) else .018)
+                if quark_throttled:
+                    # Simulate Quark burst-then-throttle: first 64 KB fast, then crawl at ~8 KB/s
+                    if i>=65536:time.sleep(1.0)
+                if self.path=='/recover-503':
+                    time.sleep(.006)
                 if self.path in ('/slow','/changed','/no-validator','/sparse','/short-once','/burst-503'):
                     time.sleep(.012 if self.path=='/sparse' and start==0 else .004)
         except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):pass
@@ -822,5 +839,35 @@ class NativeEngineTests(EngineCase):
         done = self.until(e, t, lambda s: s.state == FAILED, timeout=7)
         self.assertEqual(9, done.error)
         self.assertEqual(4, done.request_count)
+
+    def test_quark_style_throttled_tail_socket_is_replaced_on_fresh_connection(self):
+        self.server.wide_payload = DATA * 3
+        e = self.engine(connections=6)
+        started = time.monotonic()
+        t = self.submit(e, '/quark-throttle', key='quark-throttle', sha=False, connections=6, read_timeout_ms=10000)
+        done = self.until(e, t, lambda s: s.state in (COMPLETED, FAILED), timeout=12)
+        elapsed = time.monotonic() - started
+        self.assertEqual(COMPLETED, done.state, done.message)
+        self.assertLess(elapsed, 8.0, f'throttled socket dragged tail for {elapsed:.2f}s instead of being split/replaced')
+        with (self.path / 'quark-throttle.bin').open('rb') as stream:
+            self.assertEqual(
+                hashlib.sha256(self.server.wide_payload).hexdigest(),
+                hashlib.file_digest(stream, 'sha256').hexdigest(),
+            )
+
+    def test_rate_limit_ceiling_recovers_after_transient_503_wave(self):
+        self.server.wide_payload = DATA * 4
+        self.server.recover_503_count = 0
+        self.server.recover_503_limit = 2
+        e = self.engine(connections=8)
+        t = self.submit(e, '/recover-503', key='recover-503', sha=False, connections=8)
+        done = self.until(e, t, lambda s: s.state in (COMPLETED, FAILED), timeout=20)
+        self.assertEqual(COMPLETED, done.state, done.message)
+        self.assertGreaterEqual(done.peak_active_requests, 4)
+        with (self.path / 'recover-503.bin').open('rb') as stream:
+            self.assertEqual(
+                hashlib.sha256(self.server.wide_payload).hexdigest(),
+                hashlib.file_digest(stream, 'sha256').hexdigest(),
+            )
 
 if __name__=='__main__':unittest.main(verbosity=2)

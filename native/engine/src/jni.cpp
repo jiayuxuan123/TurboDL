@@ -49,9 +49,11 @@ struct TransferInput {
          network(strings(env,transport_values)){
         if(network.size()!=8 || connect<0 || read<0)
             throw std::invalid_argument("Invalid network options");
+        const uint32_t http_ver=static_cast<uint32_t>(http)&0xFFu;
+        const uint32_t net_flags=(static_cast<uint32_t>(http)&0x100u)?TD_NET_INSECURE_TLS:0u;
         transport={sizeof(transport),TD_ABI_VERSION,network[0].c_str(),network[1].c_str(),
                    network[2].c_str(),network[3].c_str(),network[4].c_str(),network[5].c_str(),
-                   network[6].c_str(),network[7].c_str(),static_cast<uint32_t>(http),0};
+                   network[6].c_str(),network[7].c_str(),http_ver,net_flags};
         policy={sizeof(policy),TD_ABI_VERSION,static_cast<uint32_t>(retries),
                 static_cast<uint32_t>(host),cooldown.empty()?nullptr:cooldown.c_str()};
         options.struct_size=sizeof(options);

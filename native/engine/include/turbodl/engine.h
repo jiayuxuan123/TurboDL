@@ -23,6 +23,7 @@ enum td_command { TD_PAUSE=1, TD_RESUME=2, TD_CANCEL=3 };
 enum td_error { TD_ERROR_NONE=0, TD_ERROR_NETWORK=1, TD_ERROR_HTTP=2, TD_ERROR_STORAGE=3, TD_ERROR_INTEGRITY=4, TD_ERROR_SOURCE_CHANGED=5, TD_ERROR_IDENTITY_UNVERIFIABLE=6, TD_ERROR_RANGE=7, TD_ERROR_LOCKED=8, TD_ERROR_RATE_LIMITED=9, TD_ERROR_POLICY=10, TD_ERROR_TRUST=11, TD_ERROR_AUTH=12 };
 enum td_flags { TD_TEST_ALLOW_LOOPBACK=1u };
 enum td_transfer_flags { TD_TRANSFER_WHOLE_FILE=1u, TD_TRANSFER_RESTART_UNVERIFIABLE_CACHE=2u };
+enum td_network_flags { TD_NET_INSECURE_TLS=1u };
 enum td_event_kind { TD_EVENT_STATE=1, TD_EVENT_PROGRESS=2 };
 
 typedef struct td_engine_options {
@@ -50,7 +51,7 @@ typedef struct td_network_options {
     const char* ssh_private_key;
     const char* doh_url;
     uint32_t http_version;
-    uint32_t reserved;
+    uint32_t reserved; /* bitmask of td_network_flags; 0 = verified TLS */
 } td_network_options;
 typedef struct td_transfer_policy {
     uint32_t struct_size;
