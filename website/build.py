@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Static site generator for TurboDL.
-
-Content lives in ``content.py``; this file owns the shared shell, metadata,
-navigation, footer, routes, and output manifest. The generated site is a light
-packet-transit control board rather than a dark terminal-themed microsite.
-"""
+"""Static site generator for TurboDL."""
 
 from __future__ import annotations
 
@@ -124,7 +119,9 @@ class Site:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(full_title)}</title>
 <meta name="description" content="{esc(desc)}">
-<meta name="color-scheme" content="light">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#F8FAFF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#090D16" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="{esc(canonical)}">
 {''.join(alternate_rows)}
 <meta property="og:type" content="website">
@@ -142,29 +139,29 @@ class Site:
 <meta name="twitter:title" content="{esc(full_title)}">
 <meta name="twitter:description" content="{esc(desc)}">
 <meta name="twitter:image" content="{esc(og_image)}">
-<meta name="theme-color" content="#EEF1EC">
 <link rel="icon" href="{rel(page["dir"], "assets/favicon.svg")}" type="image/svg+xml">
 <link rel="icon" href="{rel(page["dir"], "assets/favicon-32.png")}" sizes="32x32">
 <link rel="apple-touch-icon" href="{rel(page["dir"], "assets/apple-touch-icon.png")}">
+<script>document.documentElement.classList.add("js");try{{var t=localStorage.getItem("theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}}catch(e){{}}</script>
 <link rel="stylesheet" href="{asset(page["dir"], "site.css")}">
 </head>
 <body class="{esc(cfg.get('body_class', ''))} page-{esc(page['key'])}" data-page="{esc(page['key'])}">
 <a class="skip" href="#main">{esc(self.ui(lang, "skip"))}</a>
 """
 
-    def _nav_items(self, page: dict, *, mobile: bool = False) -> str:
+    def _nav_items(self, page: dict) -> str:
         items = []
         for key, labels in self.cfg["nav"]:
-            active = page["key"] == key
+            active = (
+                page["key"] == key
+                or (key == "docs" and page["key"].startswith("doc-"))
+                or (key == "plugins" and page["key"].startswith("plugin-"))
+            )
             current = ' aria-current="page"' if active else ""
             label = esc(self.label((key, labels), page["lang"]))
             items.append(
-                f'<a class="nav-stop{" is-current" if active else ""}" '
-                f'href="{self.href(page, key)}"{current}>'
-                '<span class="stop-lamp" aria-hidden="true"></span>'
-                f'<span class="nav-stop-label">{label}</span>'
-                f'{"" if mobile else icon("arrow", "nav-stop-icon")}'
-                "</a>"
+                f'<a class="nav-link{" is-current" if active else ""}" '
+                f'href="{self.href(page, key)}"{current}>{label}</a>'
             )
         return "".join(items)
 
@@ -173,21 +170,19 @@ class Site:
         lang = page["lang"]
         en = lang == "en"
         home = rel(page["dir"], self.index["home"].get(lang) or self.index["home"][cfg["default_lang"]])
-        brand_sub = "PACKET TRANSIT CONTROL" if en else "数据包运输控制"
+        logo_src = rel(page["dir"], "assets/logo-mark.svg")
         menu_label = "Open menu" if en else "打开菜单"
         close_label = "Close menu" if en else "关闭菜单"
         nav_label = "Primary" if en else "主导航"
         language_label = "Language" if en else "语言"
-        repo_label = "Repository" if en else "仓库"
-        core_tests = cfg.get("test_counts", {}).get("core", cfg.get("test_count", ""))
-        cli_tests = cfg.get("test_counts", {}).get("cli", "")
+        theme_label = "Toggle dark or light theme" if en else "切换深色 / 浅色主题"
 
         language_links = []
         for code, labels in cfg.get("langs", []):
             target = self.index.get(page["key"], {}).get(code) or self.index["home"].get(code)
             if not target:
                 continue
-            name = self.label((code, labels), lang)
+            name = "EN" if code == "en" else "中文"
             if code == lang:
                 language_links.append(
                     f'<span class="lang-option is-current" aria-current="true">{esc(name)}</span>'
@@ -197,63 +192,57 @@ class Site:
                     f'<a class="lang-option" data-site-language="{code}" href="{rel(page["dir"], target)}">{esc(name)}</a>'
                 )
 
-        mobile_nav = self._nav_items(page, mobile=True)
-        mobile_langs = "".join(language_links)
+        nav_html = self._nav_items(page)
+        langs_html = "".join(language_links)
         other_lang = "zh" if en else "en"
         other_target = self.index.get(page["key"], {}).get(other_lang) or self.index["home"][other_lang]
-        mobile_language = f'<a class="mobile-language" data-site-language="{other_lang}" href="{rel(page["dir"], other_target)}" lang="{other_lang}" aria-label="{("Switch to Chinese" if en else "Switch to English")}">{("中文" if en else "EN")}</a>'
+        mobile_language = (
+            f'<a class="mobile-language" data-site-language="{other_lang}" '
+            f'href="{rel(page["dir"], other_target)}" lang="{other_lang}" '
+            f'aria-label="{"Switch to Chinese" if en else "Switch to English"}">'
+            f'{"中文" if en else "EN"}</a>'
+        )
 
-        return f"""<header class="site-header">
+        return f"""<header class="site-header" data-site-header>
   <div class="header-main wrap">
     <a class="brand" href="{home}" aria-label="{esc(cfg['name'])}">
-      <span class="brand-mark">{cfg['mark_svg']}</span>
-      <span class="brand-copy">
-        <span class="brand-name">{esc(cfg['name'])}</span>
-        <span class="brand-sub">{esc(brand_sub)}</span>
-      </span>
+      <img class="brand-logo" src="{logo_src}" width="28" height="28" alt="">
+      <span class="brand-name">{esc(cfg['name'])}</span>
+      <span class="brand-ver mono">{esc(cfg.get("release_tag", ""))}</span>
     </a>
     <nav class="primary-nav" aria-label="{nav_label}">
-      {self._nav_items(page)}
+      {nav_html}
     </nav>
     <div class="header-tools">
       {mobile_language}
-      <div class="langs" aria-label="{language_label}">{''.join(language_links)}</div>
-      <a class="repo-link" href="{esc(cfg.get('repo', ''))}" aria-label="{repo_label}">
-        {icon("external")}<span>{repo_label}</span>
+      <div class="langs" aria-label="{language_label}">{langs_html}</div>
+      <a class="icon-link" href="{esc(cfg.get('repo', ''))}" rel="noopener" aria-label="GitHub">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.37-2.22-.26-4.55-1.14-4.55-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.3 9.3 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.6.69.49A10.27 10.27 0 0 0 22 12.26C22 6.58 17.52 2 12 2Z"/></svg>
       </a>
+      <button class="theme-toggle" type="button" data-theme-toggle aria-label="{theme_label}" aria-pressed="false">
+        {icon("sun", "theme-sun")}{icon("moon", "theme-moon")}
+      </button>
       <button class="menu-toggle" type="button" aria-label="{menu_label}"
         aria-expanded="false" aria-controls="mobile-menu" data-menu-open>
         {icon("menu")}<span>{"Menu" if en else "菜单"}</span>
       </button>
     </div>
   </div>
-  <div class="system-strip">
-    <div class="wrap system-strip-inner">
-      <span><i class="status-lamp is-green" aria-hidden="true"></i>{"Release" if en else "版本"} {esc(cfg.get("release_tag", ""))}</span>
-      <span>API {esc(cfg.get("api_version", ""))}</span>
-      <span>{"Core tests" if en else "核心测试"} {esc(core_tests)}</span>
-      <span>{"CLI tests" if en else "命令行测试"} {esc(cli_tests)}</span>
-      <span class="system-strip-end">JVM 17+ · MIT</span>
-    </div>
-  </div>
 </header>
 <dialog class="sheet-dialog mobile-menu" id="mobile-menu" aria-labelledby="mobile-menu-title" closedby="any">
   <div class="sheet-head">
-    <div>
-      <span class="sheet-code">ROUTE MAP</span>
-      <p class="sheet-title" id="mobile-menu-title">{"Navigate" if en else "站点导航"}</p>
-    </div>
+    <p class="sheet-title" id="mobile-menu-title">{"Navigation" if en else "站点导航"}</p>
     <button class="icon-button" type="button" aria-label="{close_label}" data-menu-close>
       {icon("close")}
     </button>
   </div>
-  <nav class="mobile-nav" aria-label="{nav_label}">{mobile_nav}</nav>
+  <nav class="mobile-nav" aria-label="{nav_label}">{nav_html}</nav>
   <div class="sheet-section">
-    <span class="sheet-code">{"LANGUAGE" if en else "语言"}</span>
-    <div class="langs sheet-langs">{mobile_langs}</div>
+    <p class="sheet-label">{"Language" if en else "语言"}</p>
+    <div class="langs sheet-langs">{langs_html}</div>
   </div>
-  <a class="sheet-repo" href="{esc(cfg.get("repo", ""))}">
-    {icon("external")}<span>{esc(cfg.get("repo", "").split("//")[-1])}</span>
+  <a class="sheet-repo" href="{esc(cfg.get("repo", ""))}" rel="noopener">
+    <span>{esc(cfg.get("repo", "").split("//")[-1])}</span>{icon("external")}
   </a>
 </dialog>
 """
@@ -263,6 +252,7 @@ class Site:
         lang = page["lang"]
         en = lang == "en"
         home = rel(page["dir"], self.index["home"].get(lang) or self.index["home"][cfg["default_lang"]])
+        logo_src = rel(page["dir"], "assets/logo-mark.svg")
         cols_cfg = cfg["footer"][lang] if lang in cfg["footer"] else cfg["footer"][cfg["default_lang"]]
         columns = []
         for title, links in cols_cfg["columns"]:
@@ -273,28 +263,24 @@ class Site:
             columns.append(f'<section class="footer-column"><h2>{esc(title)}</h2><ul>{items}</ul></section>')
         paras = "".join(f"<p>{p}</p>" for p in cols_cfg["paragraphs"])
         repo_url = cfg.get("repo", "")
-        tagline = cfg["tagline"] if en else "JVM 多线程下载引擎"
+        tagline = cfg["tagline"] if en else "面向 JVM 的高性能多线程下载引擎"
         return f"""</div>
 </main>
 <footer class="site-footer">
-  <div class="footer-route" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
   <div class="wrap footer-main">
     <div class="footer-brand">
       <a class="brand" href="{home}">
-        <span class="brand-mark">{cfg['mark_svg']}</span>
-        <span class="brand-copy"><span class="brand-name">{esc(cfg['name'])}</span>
-        <span class="brand-sub">{"PACKET TRANSIT CONTROL" if en else "数据包运输控制"}</span></span>
+        <img class="brand-logo" src="{logo_src}" width="26" height="26" alt="">
+        <span class="brand-name">{esc(cfg['name'])}</span>
       </a>
       <p>{esc(tagline)}</p>
-      <a class="footer-repo" href="{esc(repo_url)}">
-        {icon("external")}<span>{esc(repo_url.split("//")[-1])}</span>
-      </a>
+      <a class="footer-repo" href="{esc(repo_url)}" rel="noopener">{esc(repo_url.split("//")[-1])}</a>
     </div>
     <div class="footer-columns">{''.join(columns)}</div>
   </div>
   <div class="wrap footer-base">
     <div class="footer-notes">{paras}</div>
-    <p class="footer-stamp">{"CONTROL BOARD" if en else "控制板"} / {esc(cfg.get("release_tag", ""))}</p>
+    <p class="footer-stamp mono">TurboDL {esc(cfg.get("release_tag", ""))} · JVM 17+ · MIT</p>
   </div>
 </footer>
 <script src="{asset(page["dir"], "site.js")}" defer></script>
@@ -303,7 +289,6 @@ class Site:
 """
 
     def asset_file(self, page: dict, relative_path: str) -> str:
-        """Resolve a nested asset while keeping its directory structure."""
         candidate = (self.assets_dir / relative_path).resolve()
         root = self.assets_dir.resolve()
         if root not in candidate.parents or not candidate.is_file():
@@ -380,7 +365,7 @@ class Site:
         ]
         body = (
             '<section class="not-found">'
-            '<span class="error-code">ERR / 404</span>'
+            '<p class="error-code" aria-hidden="true">404</p>'
             f'<h1>{esc(self.ui(lang, "notfound_title"))}</h1>'
             f'<p class="lead">{esc(self.ui(lang, "notfound_body"))}</p>'
             + buttons(links)

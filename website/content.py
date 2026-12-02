@@ -880,12 +880,12 @@ def _page_download(lang: str, href) -> str:
     ]
 
     cli_commands = (
-        f"java -jar {CLI_ASSET} <url> -o out.bin -c 16\\n"
-        f"java -jar {CLI_ASSET} <url> --known-size 32241380 -c 32 --json\\n"
+        f"java -jar {CLI_ASSET} <url> -o out.bin -c 16\n"
+        f"java -jar {CLI_ASSET} <url> --known-size 32241380 -c 32 --json\n"
         f"java -jar {CLI_ASSET} --batch tasks.txt"
     )
     offline_name = offline["name"] if offline else "TurboDL-mavenLocal.zip"
-    install_commands = f'unzip {offline_name} -d "$HOME/.m2/repository"\\n./gradlew build'
+    install_commands = f'unzip {offline_name} -d "$HOME/.m2/repository"\n./gradlew build'
 
     return f"""<section class="download-hero">
   <div>
@@ -2161,7 +2161,7 @@ def _pages() -> list:
         ("community", "community/index.html", "Community", "Issues, contributing, license and acknowledgements.", _page_community),
     ]
     zh_pages = [
-        ("home", "zh/index.html", "TurboDL —— 给 JVM 的多线程下载引擎", "纯 Kotlin/JVM 下载引擎：HTTP Range 分片并发、断点续传、插件框架。", _page_home),
+        ("home", "zh/index.html", "TurboDL - 面向 JVM 的多线程下载引擎", "纯 Kotlin/JVM 下载引擎：HTTP Range 分片并发、断点续传、插件框架。", _page_home),
         ("download", "zh/download/index.html", "下载", f"下载 TurboDL {LATEST['tag']} —— 该版本的全部文件，含 Gradle 与命令行用法。", _page_download),
         ("plugins", "zh/plugins/index.html", "插件", "TurboDL 的三个官方插件（HLS、JavaScript 加载器、平台链接解析器），以及怎么写一个自己的插件。", _page_plugins),
         ("docs", "zh/docs/index.html", "文档", "快速开始、命令行、插件开发指南与开发规范。", _page_docs),
@@ -2229,7 +2229,7 @@ SITE = {
     "name": "TurboDL",
     "tagline": "Multi-threaded download engine for the JVM",
     "repo": REPO,
-    "base_url": "https://jiayuxuan123.github.io/TurboDL",
+    "base_url": "https://turbodl.yunl.us.ci",
     "out_dir": "docs",
     "assets_dir": "website/assets",
     "default_lang": "en",

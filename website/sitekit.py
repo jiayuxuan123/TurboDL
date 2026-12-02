@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Shared HTML helpers for the TurboDL site.
-
-The visual system is a packet transit control board: explicit routes, stations,
-status lamps, timetable rows, and reproducible engineering values. These helpers
-emit the primitives once so every page speaks the same visual language.
-"""
+"""Shared HTML helpers for the TurboDL official website."""
 
 from __future__ import annotations
 
@@ -78,14 +73,15 @@ _ICONS = {
     "external": '<path d="M14 5h5v5"/><path d="m10 14 9-9"/><path d="M19 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h4"/>',
     "file": '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v5h5"/>',
     "menu": '<path d="M4 7h16M4 12h16M4 17h16"/>',
+    "moon": '<path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2Z"/>',
     "package": '<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/>',
     "plug": '<path d="M8 7V3M16 7V3"/><path d="M6 7h12v4a6 6 0 0 1-12 0z"/><path d="M12 17v4"/>',
+    "sun": '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
     "terminal": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>',
 }
 
 
 def icon(name: str, class_name: str = "") -> str:
-    """Return one stroke-consistent icon from the site's authored icon set."""
     body = _ICONS.get(name)
     if not body:
         return ""
@@ -98,7 +94,6 @@ def icon(name: str, class_name: str = "") -> str:
 
 
 def code_block(code: str, caption: str = "") -> str:
-    """Code block with native horizontal scrolling and a keyboard copy control."""
     cap = (
         f'<figcaption class="code-cap"><span>{esc(caption)}</span>'
         '<button class="code-copy" type="button" data-copy-code '
@@ -119,8 +114,7 @@ def code_block(code: str, caption: str = "") -> str:
     )
 
 
-def table(headers: list[str], rows: list[list[str]], *, compact: bool = False) -> str:
-    """Semantic data table; mobile CSS turns each row into a compact ledger."""
+def table(headers: list[str], rows: list[list[str]], *, compact: bool = False, label: str = "Data table") -> str:
     head = "".join(f'<th scope="col">{h}</th>' for h in headers)
     body = "".join(
         "<tr>"
@@ -133,8 +127,8 @@ def table(headers: list[str], rows: list[list[str]], *, compact: bool = False) -
     )
     cls = "table-wrap compact" if compact else "table-wrap"
     return (
-        f'<div class="{cls}" data-table tabindex="0" role="region">'
-        f'<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
+        f'<div class="{cls}" data-table tabindex="0" role="region" aria-label="{esc(label)}">'
+        f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>"
     )
 
 
@@ -148,7 +142,6 @@ def md_inline(text: object) -> str:
 
 
 def cards(items: list[tuple[str, str]], columns: int = 3) -> str:
-    """Compatibility helper rendered as an editorial ledger, never a card grid."""
     inner = "".join(
         f'<article class="ledger-item"><h3>{t}</h3>'
         f'<div class="ledger-copy">{b}</div></article>'
@@ -158,14 +151,14 @@ def cards(items: list[tuple[str, str]], columns: int = 3) -> str:
 
 
 def buttons(items: list[tuple[str, str]], kind: str = "row") -> str:
-    """Button row using the same arrow/external icon vocabulary throughout."""
     cls = f"btn-row {kind}".strip()
     inner = ""
     for label, href in items:
         ext = href.startswith(("http://", "https://"))
         glyph = icon("external" if ext else "arrow", "btn-icon")
+        rel_attr = ' rel="noopener"' if ext else ""
         inner += (
-            f'<a class="btn" href="{esc(href)}"><span>{label}</span>'
+            f'<a class="btn" href="{esc(href)}"{rel_attr}><span>{label}</span>'
             f"{glyph}</a>"
         )
     return f'<div class="{cls}">{inner}</div>'
@@ -173,20 +166,11 @@ def buttons(items: list[tuple[str, str]], kind: str = "row") -> str:
 
 def section(title: str, body: str, anchor: str = "") -> str:
     aid = f' id="{anchor}"' if anchor else ""
-    return f'<section class="section"{aid}>{seg_rule()}<h2>{title}</h2>{body}</section>'
+    return f'<section class="section"{aid}><h2>{title}</h2>{body}</section>'
 
 
 def seg_rule(segments: list[tuple[int, bool]] | None = None) -> str:
-    """Deterministic route divider derived from unequal transfer segments."""
-    if segments is None:
-        segments = [(7, True), (3, False), (5, True), (2, False), (9, False), (4, True)]
-    total = sum(w for w, _ in segments) or 1
-    parts = []
-    for width, done in segments:
-        pct = width / total * 100
-        cls = "is-complete" if done else ""
-        parts.append(f'<i class="{cls}" style="width:{pct:.3f}%"></i>')
-    return '<div class="route-divider" aria-hidden="true">' + "".join(parts) + "</div>"
+    return ""
 
 
 def note(text: str, tone: str = "") -> str:
