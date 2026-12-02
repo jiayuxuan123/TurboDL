@@ -37,7 +37,7 @@
           : (zh ? "切换到深色主题" : "Switch to dark theme")
       );
     });
-    var color = dark ? "#090D16" : "#F8FAFF";
+    var color = dark ? "#121212" : "#FFFFFF";
     all(document, 'meta[name="theme-color"]').forEach(function (meta) {
       meta.setAttribute("content", color);
     });
@@ -47,11 +47,16 @@
     all(document, "[data-theme-toggle]").forEach(function (button) {
       button.addEventListener("click", function () {
         var next = effectiveDark() ? "light" : "dark";
+        root.classList.add("theme-switching");
         root.setAttribute("data-theme", next);
         try {
           localStorage.setItem("theme", next);
         } catch (_) {}
         syncTheme();
+        void root.offsetHeight;
+        window.requestAnimationFrame(function () {
+          root.classList.remove("theme-switching");
+        });
       });
     });
     if (systemDark.addEventListener) {
@@ -77,15 +82,31 @@
     all(document, "[data-code-tabs]").forEach(function (box) {
       var tabs = all(box, "[data-code-tab]");
       var panels = all(box, "[data-code-panel]");
-      tabs.forEach(function (tab) {
-        tab.addEventListener("click", function () {
-          var id = tab.getAttribute("data-code-tab");
-          tabs.forEach(function (t) {
-            t.setAttribute("aria-selected", t.getAttribute("data-code-tab") === id ? "true" : "false");
-          });
-          panels.forEach(function (p) {
-            p.hidden = p.getAttribute("data-code-panel") !== id;
-          });
+      function activate(target, moveFocus) {
+        var id = target.getAttribute("data-code-tab");
+        tabs.forEach(function (t) {
+          var on = t.getAttribute("data-code-tab") === id;
+          t.setAttribute("aria-selected", on ? "true" : "false");
+          t.setAttribute("tabindex", on ? "0" : "-1");
+        });
+        panels.forEach(function (p) {
+          p.hidden = p.getAttribute("data-code-panel") !== id;
+        });
+        if (moveFocus) target.focus();
+      }
+      tabs.forEach(function (tab, i) {
+        tab.setAttribute("tabindex", tab.getAttribute("aria-selected") === "true" ? "0" : "-1");
+        tab.addEventListener("click", function () { activate(tab, false); });
+        tab.addEventListener("keydown", function (event) {
+          var next = -1;
+          if (event.key === "ArrowRight") next = (i + 1) % tabs.length;
+          else if (event.key === "ArrowLeft") next = (i - 1 + tabs.length) % tabs.length;
+          else if (event.key === "Home") next = 0;
+          else if (event.key === "End") next = tabs.length - 1;
+          if (next >= 0) {
+            event.preventDefault();
+            activate(tabs[next], true);
+          }
         });
       });
     });
@@ -116,6 +137,9 @@
     });
     all(dialog, closeSelector).forEach(function (button) {
       button.addEventListener("click", function () { closeDialog(dialog); });
+    });
+    dialog.addEventListener("click", function (event) {
+      if (event.target === dialog) closeDialog(dialog);
     });
     dialog.addEventListener("cancel", function (event) {
       event.preventDefault();

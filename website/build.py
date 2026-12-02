@@ -120,8 +120,8 @@ class Site:
 <title>{esc(full_title)}</title>
 <meta name="description" content="{esc(desc)}">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#F8FAFF" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#090D16" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121212" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="{esc(canonical)}">
 {''.join(alternate_rows)}
 <meta property="og:type" content="website">
