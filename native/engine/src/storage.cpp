@@ -1,6 +1,7 @@
 #include "storage.hpp"
 #include <sqlite3.h>
 #include <array>
+#include <cerrno>
 #include <stdexcept>
 #ifdef _WIN32
 #include <windows.h>
@@ -287,6 +288,29 @@ void seek_target(FILE* file,uint64_t offset){
     if(_fseeki64(file,static_cast<__int64>(offset),SEEK_SET)!=0)throw std::runtime_error("Target seek failed");
 #else
     if(fseeko(file,static_cast<off_t>(offset),SEEK_SET)!=0)throw std::runtime_error("Target seek failed");
+#endif
+}
+void write_target_at(FILE* file,uint64_t offset,const char* data,size_t length){
+#ifdef _WIN32
+    OVERLAPPED position{};
+    position.Offset=static_cast<DWORD>(offset);
+    position.OffsetHigh=static_cast<DWORD>(offset>>32);
+    DWORD written=0;
+    auto handle=reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(file)));
+    if(!WriteFile(handle,data,static_cast<DWORD>(length),&written,&position) || written!=length)
+        throw std::runtime_error("Destination write failed");
+#else
+    const int fd=fileno(file);
+    while(length){
+#ifdef __ANDROID__
+        const auto written=pwrite64(fd,data,length,static_cast<off64_t>(offset));
+#else
+        const auto written=pwrite(fd,data,length,static_cast<off_t>(offset));
+#endif
+        if(written<0 && errno==EINTR)continue;
+        if(written<=0)throw std::runtime_error("Destination write failed");
+        data+=written;offset+=static_cast<uint64_t>(written);length-=static_cast<size_t>(written);
+    }
 #endif
 }
 void sync_target(FILE* file){if(std::fflush(file)!=0)throw std::runtime_error("Target flush failed");

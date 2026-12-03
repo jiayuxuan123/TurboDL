@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -38,6 +39,7 @@ public:
     Snapshot snapshot();
 private:
     uint64_t speed_locked() const;
+    void refresh_limiter_locked();
     void wake_locked() const;
     std::mutex mutex_;
     struct Limit {uint32_t connections;uint64_t buffers;uint64_t speed;uint32_t tasks;std::function<void()> wake;};
@@ -56,6 +58,7 @@ private:
     uint64_t next_task_=0;
     std::map<uint64_t,uint64_t> processing_;
     uint32_t connections_=0;
+    std::atomic<bool> limiter_enabled_{false};
     double tokens_=0;
     std::chrono::steady_clock::time_point token_time_=std::chrono::steady_clock::now();
 };

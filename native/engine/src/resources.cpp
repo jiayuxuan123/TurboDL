@@ -5,7 +5,8 @@
 namespace td {
 ResourceDomain& process_resources(){static ResourceDomain domain;return domain;}
 uint64_t ResourceDomain::join(uint32_t connections,uint64_t buffers,uint64_t speed,uint32_t tasks,std::function<void()> wake){
-    std::lock_guard lock(mutex_);auto id=++next_;owners_[id]={connections,buffers,speed,tasks,std::move(wake)};wake_locked();return id;
+    std::lock_guard lock(mutex_);auto id=++next_;owners_[id]={connections,buffers,speed,tasks,std::move(wake)};
+    refresh_limiter_locked();wake_locked();return id;
 }
 void ResourceDomain::wake_locked()const{for(const auto& [id,limit]:owners_){(void)id;if(limit.wake)limit.wake();}}
 void ResourceDomain::leave(uint64_t owner){
@@ -23,7 +24,7 @@ void ResourceDomain::leave(uint64_t owner){
         processing_.clear();
         tokens_=0;token_time_=std::chrono::steady_clock::now();
     }
-    wake_locked();
+    refresh_limiter_locked();wake_locked();
 }
 uint64_t ResourceDomain::buffer_ceiling(){
     std::lock_guard lock(mutex_);uint64_t bytes=UINT64_MAX;
@@ -75,6 +76,7 @@ long ResourceDomain::next_timer(long maximum){
     return maximum;
 }
 bool ResourceDomain::receive(uint64_t bytes){
+    if(!limiter_enabled_.load(std::memory_order_relaxed))return true;
     std::lock_guard lock(mutex_);uint64_t speed=speed_locked();
     if(speed)speed=std::max<uint64_t>(1,speed/(external_transfers_.size()+1));
     auto now=std::chrono::steady_clock::now();
@@ -87,11 +89,14 @@ bool ResourceDomain::receive(uint64_t bytes){
 void ResourceDomain::set_speed(uint64_t owner,uint64_t speed){
     std::lock_guard lock(mutex_);auto it=owners_.find(owner);if(it!=owners_.end())it->second.speed=speed;
     tokens_=0;token_time_=std::chrono::steady_clock::now();
-    wake_locked();
+    refresh_limiter_locked();wake_locked();
 }
-bool ResourceDomain::speed_limited(){
-    std::lock_guard lock(mutex_);
-    return speed_locked()>0;
+bool ResourceDomain::speed_limited(){return limiter_enabled_.load(std::memory_order_relaxed);}
+void ResourceDomain::refresh_limiter_locked(){
+    const bool enabled=speed_locked()>0;
+    if(enabled==limiter_enabled_.load(std::memory_order_relaxed))return;
+    tokens_=0;token_time_=std::chrono::steady_clock::now();
+    limiter_enabled_.store(enabled,std::memory_order_relaxed);
 }
 uint64_t ResourceDomain::speed_locked()const{
     uint64_t speed=0;

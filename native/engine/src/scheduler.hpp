@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <map>
 #include <optional>
-#include <vector>
 
 namespace td {
 struct Range { uint64_t begin=0,end=0; };
@@ -26,19 +25,16 @@ public:
         ranges_[begin]=end;bytes_+=end-begin;
     }
     uint64_t bytes()const{return bytes_;}
-    std::optional<Range> gap(uint64_t total,uint64_t window,const std::vector<Range>& reserved)const {
-        std::vector<Range> occupied;occupied.reserve(ranges_.size()+reserved.size());
-        for(auto [begin,end]:ranges_)occupied.push_back({begin,end});
-        occupied.insert(occupied.end(),reserved.begin(),reserved.end());
-        std::sort(occupied.begin(),occupied.end(),[](auto a,auto b){return a.begin<b.begin;});
+    std::optional<Range> gap(uint64_t total,uint64_t window)const {
+        auto next=ranges_.begin();
         uint64_t cursor=0;
-        for(auto range:occupied) {
-            if(cursor>=total)return std::nullopt;
-            if(range.begin>cursor)return Range{cursor,std::min({total,range.begin,cursor+std::min(window,total-cursor)})};
-            cursor=std::max(cursor,range.end);
+        if(next!=ranges_.end() && next->first==0){
+            cursor=next->second;
+            ++next;
         }
         if(cursor>=total)return std::nullopt;
-        return Range{cursor,cursor+std::min(window,total-cursor)};
+        const auto end=next==ranges_.end()?total:std::min(total,next->first);
+        return Range{cursor,cursor+std::min(window,end-cursor)};
     }
     void clear(){ranges_.clear();bytes_=0;}
 private:

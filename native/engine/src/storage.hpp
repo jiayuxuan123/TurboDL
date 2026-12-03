@@ -70,5 +70,7 @@ private:
 };
 FILE* open_target(const fs::path& path,bool existing);
 void seek_target(FILE* file,uint64_t offset);
+// The download worker uses position-based writes on its dedicated stream.
+void write_target_at(FILE* file,uint64_t offset,const char* data,size_t length);
 void sync_target(FILE* file);
 }
