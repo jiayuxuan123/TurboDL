@@ -1,4 +1,5 @@
 #pragma once
+#include "scheduler.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -62,8 +63,8 @@ public:
     ~Journal();
     std::optional<Saved> load(const std::string& key);
     void save(const std::string& key,const Saved& record,const std::vector<BlockDigest>& blocks={});
-    bool verify(const std::string& key,const fs::path& path,uint64_t durable);
-    std::vector<BlockDigest> blocks(const std::string& key);
+    std::optional<Coverage> verified_coverage(const std::string& key,const fs::path& path,
+        uint64_t durable,int64_t total,const std::function<bool()>& cancelled);
     void erase(const std::string& key);
 private:
     sqlite3* db_=nullptr;

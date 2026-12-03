@@ -399,15 +399,19 @@ struct td_engine {
         if(saved){
             if(saved->target!=t.target || saved->expected!=t.expected)throw td::IntegrityError("Checkpoint owner changed");
             if(t.expected_length>=0 && saved->total>=0 && saved->total!=t.expected_length)throw td::IntegrityError("Expected source length changed");
-            if(saved->durable && (!exists || !journal->verify(t.key,path,saved->durable)))throw td::IntegrityError("Saved bytes failed integrity verification");
             t.total=saved->total>=0?saved->total:t.expected_length;
             t.etag=saved->etag;t.validator_origin=saved->source_origin;
             if(t.source_length>=0 && t.total!=t.source_length)throw td::IntegrityError("Source projection changed");
+            auto verified=journal->verified_coverage(t.key,path,saved->durable,t.total,
+                [this,&t]{return stopping.load() || t.command.load()!=0;});
+            if(!verified)throw td::IntegrityError("Saved bytes failed integrity verification");
             if(t.restart_unverifiable && saved->durable && saved->etag.empty() && saved->expected.empty() && (saved->total<0 || saved->durable<static_cast<uint64_t>(saved->total))){
                 journal->erase(t.key);journal->save(t.key,{t.target,"",t.expected,"",0,t.source_length>=0?t.source_length:t.expected_length});
                 t.total=t.source_length>=0?t.source_length:t.expected_length;t.etag.clear();t.validator_origin.clear();exists=false;
-            }else if(saved->durable && (saved->total<0 || saved->durable<static_cast<uint64_t>(saved->total)))t.whole_file=false;
-            for(auto& block:journal->blocks(t.key)){if(t.total>=0 && block.offset+block.length>static_cast<uint64_t>(t.total))throw td::IntegrityError("Saved extent exceeds source length");t.coverage.add(block.offset,block.offset+block.length);}
+            }else{
+                if(saved->durable && (saved->total<0 || saved->durable<static_cast<uint64_t>(saved->total)))t.whole_file=false;
+                t.coverage=std::move(*verified);
+            }
         }else{
             if(exists){
                 if(!t.internal)throw std::runtime_error("Destination already exists without a matching checkpoint");
@@ -475,9 +479,14 @@ struct td_engine {
                 if(t.source_length>=0 || r.assigned.begin>0 || t.coverage.bytes()>0){r.error=TD_ERROR_RANGE;r.message="Server ignored requested Range";}
                 else{t.whole_file=true;t.range_supported=false;r.assigned.end=t.total>=0?static_cast<uint64_t>(t.total):max_offset;r.response_end=r.assigned.end;}
             }else{r.error=TD_ERROR_HTTP;r.message="Unexpected success response";}
-            if(!r.error && t.coverage.bytes()>0){
-                if(t.expected.empty() && !t.etag.empty() && t.etag!=r.etag){r.error=TD_ERROR_SOURCE_CHANGED;r.message="Source validator changed";}
-                else if(t.expected.empty() && (t.validator_origin!=r.source_identity || (t.etag.empty() && !t.session_range_allowed))){r.error=TD_ERROR_IDENTITY_UNVERIFIABLE;r.message="Resume identity cannot be verified";}
+            if(!r.error && t.expected.empty()){
+                const bool has_coverage=t.coverage.bytes()>0;
+                const bool parallel_range=t.identity_checked && r.status==206;
+                if((has_coverage || parallel_range) && !t.etag.empty() && t.etag!=r.etag){
+                    r.error=TD_ERROR_SOURCE_CHANGED;r.message="Source validator changed";
+                }else if((has_coverage || parallel_range) && (t.validator_origin!=r.source_identity || (t.etag.empty() && !t.session_range_allowed))){
+                    r.error=TD_ERROR_IDENTITY_UNVERIFIABLE;r.message="Resume identity cannot be verified";
+                }
             }
             const bool allow_unvalidated_single_source=!t.whole_file && t.sources.size()==1 && (!t.representation_id.empty() || t.connections>1);
             if(!r.error && r.status==206 && !t.whole_file && t.coverage.bytes()==0 && t.expected.empty() && (r.etag.empty() || r.etag.rfind("W/",0)==0) && !allow_unvalidated_single_source)r.restart_whole=true;
@@ -664,11 +673,15 @@ struct td_engine {
             if(result==CURLE_PEER_FAILED_VERIFICATION || result==CURLE_SSL_CACERT_BADFILE || result==CURLE_SSL_ISSUER_ERROR){fail(t,TD_ERROR_TRUST,"Server identity verification failed");return;}
             if(result==CURLE_LOGIN_DENIED){fail(t,TD_ERROR_AUTH,"Source authentication failed");return;}
             if(alternative()){if(++source.failures>t.retry_count)source.disabled=true;else td::process_resources().cooldown(r.budget_key,500);return;}
-            // Parallel ranges do not consume each other's retry allowance.
-            // After verified writes advance the cursor, retire the old hole.
-            if(r.cursor>r.assigned.begin)t.range_retries.erase(r.assigned.begin);
+            // Carry the budget forward when a short response advances this hole.
+            uint32_t attempts=0;
+            if(auto previous=t.range_retries.find(r.assigned.begin);previous!=t.range_retries.end()){
+                attempts=previous->second.attempts;
+                t.range_retries.erase(previous);
+            }
             auto& retry=t.range_retries[r.cursor];
-            if(++retry.attempts>t.retry_count){fail(t,TD_ERROR_NETWORK,"Network retry limit reached; saved bytes retained");return;}
+            retry.attempts=std::max(retry.attempts,attempts)+1;
+            if(retry.attempts>t.retry_count){fail(t,TD_ERROR_NETWORK,"Network retry limit reached; saved bytes retained");return;}
             retry.end=r.assigned.end;
             if(retry.attempts==1 && r.reused_connection && r.body_bytes==0 &&
                (result==CURLE_RECV_ERROR || result==CURLE_SEND_ERROR || result==CURLE_GOT_NOTHING)){

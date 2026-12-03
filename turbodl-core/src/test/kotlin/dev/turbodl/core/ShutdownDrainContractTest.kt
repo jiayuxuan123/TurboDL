@@ -1,6 +1,8 @@
 package dev.turbodl.core
 
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import java.io.File
 import java.net.InetSocketAddress
@@ -162,18 +164,15 @@ class ShutdownDrainContractTest {
         )
         try {
             val out = File(tmpDir, "out2.bin")
-            client.submit(
+            val id = client.submit(
                 DownloadRequest(
                     url = "http://127.0.0.1:$port/f.bin",
                     destination = out,
                     knownSize = payload.size.toLong(),
                 )
             )
-            // 等下载真正落盘完成（小文件，很快）—— 完成后连接回池成为**空闲连接**。
-            val deadline = System.currentTimeMillis() + 30_000
-            while (System.currentTimeMillis() < deadline && !out.exists()) Thread.sleep(50)
-            assertTrue(out.exists(), "下载应已完成，才有空闲连接可供回收")
-            assertEquals(payload.size.toLong(), out.length(), "文件内容长度应与源一致")
+            runBlocking { withTimeout(30_000) { client.await(id).getOrThrow() } }
+            assertTrue(payload.contentEquals(out.readBytes()), "文件内容应与源一致")
 
             client.shutdown()
             assertPoolsShutDown(client)

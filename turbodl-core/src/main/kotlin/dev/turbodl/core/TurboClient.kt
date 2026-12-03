@@ -5,8 +5,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -278,8 +280,8 @@ class TurboClient(config: TurboConfig = TurboConfig()) {
         val job = scope.launch {
             try {
                 awaitSlot()
-                if (coroutineContext[Job]?.isActive != true) return@launch
                 try {
+                    coroutineContext.ensureActive()
                     runTaskWithLease(id, request, policy)
                 } finally {
                     releaseSlot()
@@ -409,8 +411,14 @@ class TurboClient(config: TurboConfig = TurboConfig()) {
         val job = scope.launch {
             try {
                 awaitSlot()
-                if (coroutineContext[Job]?.isActive != true) return@launch
-                try { runTaskWithLease(id, req, policy) } finally { releaseSlot(); downloader.releaseTask(id) }
+                try {
+                    coroutineContext.ensureActive()
+                    runTaskWithLease(id, req, policy)
+                } finally {
+                    releaseSlot()
+                    downloader.releaseTask(id)
+                    instrumentedBackends.remove(id)?.releaseTask(id)
+                }
             } catch (e: CancellationException) {
                 // 【必须完成 Deferred】旧实现这里只 setState(PAUSED)，不完成 completions[id]：
                 // resume() 之后调 pause()，正在 await(id) 的调用方会**永久挂起**
@@ -545,17 +553,24 @@ class TurboClient(config: TurboConfig = TurboConfig()) {
         try {
             queued.deferred.await()
         } catch (e: CancellationException) {
-            slotLock.withLock { slotWaiters.remove(queued) }
-            // The waiter may have been granted between cancellation and cleanup.
-            if (queued.granted) releaseSlot()
+            withContext(NonCancellable) {
+                slotLock.withLock {
+                    if (queued.granted) {
+                        activeSlots--
+                        grantSlotsLocked()
+                    } else {
+                        slotWaiters.remove(queued)
+                    }
+                }
+            }
             throw e
         }
     }
 
     /** Return a task slot and grant the oldest waiter(s) allowed by current config. */
-    private suspend fun releaseSlot() {
+    private suspend fun releaseSlot() = withContext(NonCancellable) {
         slotLock.withLock {
-            activeSlots = (activeSlots - 1).coerceAtLeast(0)
+            activeSlots--
             grantSlotsLocked()
         }
     }

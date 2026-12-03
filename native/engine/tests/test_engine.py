@@ -4,6 +4,8 @@ import hashlib
 import http.server
 import json
 import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 import tempfile
 import subprocess
@@ -110,6 +112,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.send_response(302);self.send_header('Content-Length','0');self.send_header('Location','/file');self.end_headers();return
         payload=DATA
         if self.path=='/small-slow-first':payload=DATA[:49152]
+        if self.path=='/changing-validator':payload=DATA[:512*1024]
         if self.path in ('/wide-range','/uniform-tail','/quark-throttle','/recover-503'):payload=self.server.wide_payload
         etag='"fixture-v1"'
         if self.path=='/changed':payload=bytes(b^0x5a for b in DATA);etag='"fixture-v2"'
@@ -120,6 +123,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         ranged=bool(request_range) and self.path!='/ignore-range'
         if not ranged:start=0;end=len(payload)-1
         if self.path=='/bad-range' and ranged:start+=1
+        if self.path=='/changing-validator' and start>0:etag='"fixture-v2"'
         if start>=len(payload):
             self.send_response(416);self.send_header('Content-Length','0');self.end_headers();return
         body=payload[start:end+1]
@@ -230,10 +234,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                         return
                 else:
                     self.server.healthy_range_started.set()
-            if self.path=='/header-gate':
+            if self.path in ('/header-gate','/changing-validator'):
                 self.wfile.flush()
                 if start==0:self.server.header_peer_released=self.server.header_peer.wait(.4)
                 else:self.server.header_peer.set()
+            if self.path=='/short-always' and len(body)>32768:
+                self.wfile.write(body[:32768]);self.wfile.flush();self.close_connection=True;return
             if self.path=='/short-once' and len(body)>32768:
                 with self.lock:
                     short=type(self).short_reads==0
@@ -445,6 +451,25 @@ class NativeEngineTests(EngineCase):
         self.assertLess(done.wire_bytes,len(DATA))
         self.assertEqual(len(DATA)-paused.durable_bytes,done.wire_bytes)
         self.assertEqual(DATA,(self.path/'task.bin').read_bytes())
+
+    def test_resume_rejects_a_checkpoint_with_a_missing_byte_count(self):
+        e=self.engine();t=self.submit(e,'/slow')
+        self.until(e,t,lambda s:s.downloaded_bytes>=131072)
+        self.assertEqual(0,self.lib.td_task_control(e,t,1))
+        paused=self.until(e,t,lambda s:s.state==PAUSED)
+        self.assertGreater(paused.durable_bytes,0)
+        self.assertEqual(0,self.lib.td_engine_destroy(e));self.engines.remove(e)
+        target=self.path/'task.bin'
+        prefix=target.read_bytes()
+        with closing(sqlite3.connect(self.path/'journal'/'checkpoints.sqlite3')) as db:
+            db.execute('UPDATE task_checkpoints SET durable=0')
+            db.commit()
+        e=self.engine();t=self.submit(e,'/slow')
+        failed=self.until(e,t,lambda s:s.state in (COMPLETED,FAILED))
+        self.assertEqual(FAILED,failed.state)
+        self.assertIn(b'integrity',failed.message)
+        self.assertEqual(0,failed.wire_bytes)
+        self.assertEqual(prefix,target.read_bytes())
 
     def test_changed_etag_keeps_previous_bytes_and_fails(self):
         e=self.engine();t=self.submit(e,'/slow',sha=False)
@@ -732,6 +757,22 @@ class NativeEngineTests(EngineCase):
         done=self.until(e,t,lambda s:s.state in (COMPLETED,FAILED))
         self.assertEqual(COMPLETED,done.state,done.message)
         self.assertEqual(DATA,(self.path/'task.bin').read_bytes())
+
+    def test_parallel_ranges_reject_a_changed_validator_before_the_first_write(self):
+        self.server.header_peer=threading.Event()
+        e=self.engine();t=self.submit(e,'/changing-validator',sha=False,connections=3)
+        failed=self.until(e,t,lambda s:s.state in (COMPLETED,FAILED))
+        self.assertTrue(self.server.header_peer.is_set())
+        self.assertEqual(FAILED,failed.state)
+        self.assertEqual(5,failed.error)
+
+    def test_repeated_short_reads_consume_one_ranges_retry_budget(self):
+        e=self.engine();t=self.submit(e,'/short-always')
+        failed=self.until(e,t,lambda s:s.state in (COMPLETED,FAILED),timeout=12)
+        self.assertEqual(FAILED,failed.state)
+        self.assertEqual(1,failed.error)
+        self.assertEqual(4,failed.request_count)
+        self.assertGreater(failed.durable_bytes,0)
 
     def test_short_read_retries_missing_bytes_without_bad_completion(self):
         e=self.engine();t=self.submit(e,'/short-once',connections=3)

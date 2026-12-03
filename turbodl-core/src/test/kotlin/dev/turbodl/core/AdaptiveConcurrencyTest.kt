@@ -8,7 +8,7 @@ import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.io.OutputStream
 import java.net.InetSocketAddress
-import java.net.ServerSocket
+import java.net.BindException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -57,17 +57,14 @@ class AdaptiveConcurrencyTest {
         /** 安全端口范围（与工作区约定一致）：不得使用 8787/8788。 */
         val SAFE_PORT_RANGE = 8791..8850
 
-        /** 选一个当下空闲的安全端口；全被占用则跳过本测试。 */
-        fun freeSafePort(): Int? {
-            for (port in SAFE_PORT_RANGE) {
-                try {
-                    ServerSocket(port).use { return port }
-                } catch (_: java.io.IOException) {
-                    // 换下一个
-                }
+        /** Bind the actual fixture once so parallel suites cannot claim a probed port. */
+        fun bindSafeServer(): HttpServer = SAFE_PORT_RANGE.firstNotNullOfOrNull { port ->
+            try {
+                HttpServer.create(InetSocketAddress("127.0.0.1", port), 0)
+            } catch (_: BindException) {
+                null
             }
-            return null
-        }
+        } ?: error("可用测试端口不足（8791–8850）")
     }
 
     /** 服务端限速模型。 */
@@ -88,9 +85,8 @@ class AdaptiveConcurrencyTest {
     private class SilentLimitServer(
         private val payload: ByteArray,
         private val model: Model,
-        port: Int,
     ) {
-        val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", port), 0)
+        val server: HttpServer = bindSafeServer()
         val port: Int = server.address.port
         val rangeRequests = AtomicInteger(0)
         val peakConcurrent = AtomicInteger(0)
@@ -187,10 +183,9 @@ class AdaptiveConcurrencyTest {
         model: Model,
         connections: Int,
         payload: ByteArray,
-        port: Int,
         adaptive: Boolean,
     ): Outcome = coroutineScope {
-        val srv = SilentLimitServer(payload, model, port)
+        val srv = SilentLimitServer(payload, model)
         val out = File.createTempFile("adaptive", ".bin").apply { deleteOnExit() }
         val client = TurboClient(
             TurboConfig(
@@ -252,17 +247,13 @@ class AdaptiveConcurrencyTest {
 
     @Test
     fun `short per-connection-limited file keeps the configured concurrency`() = runBlocking {
-        val port = freeSafePort() ?: run {
-            println("[ADAPT] 安全端口全部占用，跳过（8791-8850）")
-            return@runBlocking
-        }
         // 8 连接 × 4 × 64KB = 2MB 起，取 6MB 留出足够的稳态采样窗口
         val payload = ByteArray(6 * 1024 * 1024) { ((it * 17 + 5) % 256).toByte() }
 
         // 6MB 小于 DOWNWARD 的 64MB 学习门限。短任务必须直接保持用户并发，
         // 不能为了一个还没完成的基线预览把连接数先降下来。
         // 真正的“每连接限速拒绝下探”由 AdaptiveConcurrencyControllerTest 的纯策略用例覆盖。
-        val run = runDownload(Model.PER_CONNECTION, 8, payload, port, adaptive = true)
+        val run = runDownload(Model.PER_CONNECTION, 8, payload, adaptive = true)
 
         assertTrue(run.ok, "每连接限速下应完成下载：${run.error}")
         assertTrue(
@@ -274,17 +265,13 @@ class AdaptiveConcurrencyTest {
 
     @Test
     fun `aggregate cap lowers concurrency compared with adaptive off`() = runBlocking {
-        val port = freeSafePort() ?: run {
-            println("[ADAPT] 安全端口全部占用，跳过（8791-8850）")
-            return@runBlocking
-        }
         // DOWNWARD 只在完成至少 64MB 稳态传输后才学习；小文件直接结束会把
         // “没有采样窗口”误判成“自适应失效”。
         val payload = ByteArray(96 * 1024 * 1024) { ((it * 29 + 11) % 256).toByte() }
 
         // 聚合封顶 256KB/s：16 连接能提供的带宽远高于它，多开连接不换来任何吞吐。
-        val off = runDownload(Model.TASK_AGGREGATE, 16, payload, port, adaptive = false)
-        val on = runDownload(Model.TASK_AGGREGATE, 16, payload, port, adaptive = true)
+        val off = runDownload(Model.TASK_AGGREGATE, 16, payload, adaptive = false)
+        val on = runDownload(Model.TASK_AGGREGATE, 16, payload, adaptive = true)
 
         assertTrue(off.ok, "聚合限速·关自适应应完成：${off.error}")
         assertTrue(on.ok, "聚合限速·开自适应应完成：${on.error}")

@@ -59,6 +59,7 @@ class TurboClient(@Suppress("UNUSED_PARAMETER") config: TurboConfig = TurboConfi
                     setProgress(id, TaskState.COMPLETED)
                 }
             }
+            System.getenv("TURBODL_TEST_PROGRESS_MODE") == "no-progress" -> Unit
             else -> setProgress(id, TaskState.COMPLETED)
         }
         return id

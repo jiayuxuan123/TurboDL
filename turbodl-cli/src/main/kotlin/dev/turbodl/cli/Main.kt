@@ -260,35 +260,38 @@ fun main(args: Array<String>) {
     })
 
     downloading.set(true)
-    val results = try {
+    val failed = try {
         runBlocking {
-            coroutineScope {
-                resolved.mapIndexed { index, task ->
-                    async {
-                        if (interrupted.get()) {
-                            false
-                        } else {
-                            if (resolved.size > 1 && !opts.json && !opts.quiet) {
-                                println("--- [${index + 1}/${resolved.size}] ${task.url}")
-                            }
-                            runCatching {
-                                downloadOne(client, task, opts, resolved.size)
-                            }.getOrElse { e ->
-                                if (System.getenv("TURBODL_DEBUG_STACK") == "1") e.printStackTrace()
-                                if (opts.json) {
-                                    println(
-                                        """{"type":"failed","url":"${jsonEscForJson(task.url)}",""" +
-                                            """"error":"${jsonEscForJson(e.message ?: e.javaClass.simpleName)}"}"""
-                                    )
-                                } else if (!opts.quiet) {
-                                    System.err.println("下载失败：${e.message}")
-                                }
-                                false
-                            }
+            var nextIndex = 0
+            val workers = List(minOf(opts.jobs, resolved.size)) {
+                async {
+                    var failures = 0
+                    while (!interrupted.get() && nextIndex < resolved.size) {
+                        val index = nextIndex++
+                        val task = resolved[index]
+                        if (resolved.size > 1 && !opts.json && !opts.quiet) {
+                            println("--- [${index + 1}/${resolved.size}] ${task.url}")
                         }
+                        val succeeded = runCatching {
+                            downloadOne(client, task, opts, resolved.size)
+                        }.getOrElse { e ->
+                            if (System.getenv("TURBODL_DEBUG_STACK") == "1") e.printStackTrace()
+                            if (opts.json) {
+                                println(
+                                    """{"type":"failed","url":"${jsonEscForJson(task.url)}",""" +
+                                        """"error":"${jsonEscForJson(e.message ?: e.javaClass.simpleName)}"}"""
+                                )
+                            } else if (!opts.quiet) {
+                                System.err.println("下载失败：${e.message}")
+                            }
+                            false
+                        }
+                        if (!succeeded) failures++
                     }
-                }.awaitAll()
+                    failures
+                }
             }
+            workers.awaitAll().sum() + (resolved.size - nextIndex)
         }
     } finally {
         downloading.set(false)
@@ -301,7 +304,6 @@ fun main(args: Array<String>) {
         }
     }
 
-    val failed = results.count { !it }
     if (failed > 0) {
         if (opts.json) println("""{"type":"summary","total":${resolved.size},"failed":$failed}""")
         exitProcess(1)
@@ -397,25 +399,19 @@ private suspend fun downloadOne(
         )
     }
 
-    // 进度输出：轮询 progress StateFlow，天然节流
-    var lastPrint = 0L
-    val result = try {
+    val progressJob = launch(start = CoroutineStart.UNDISPATCHED) {
         while (true) {
-            val p = client.progress.value[id]
-            val now = System.currentTimeMillis()
-            if (p != null && now - lastPrint >= opts.progressIntervalMs) {
-                lastPrint = now
-                printProgress(opts, p, id, if (taskCount > 1) "task-$id " else "")
+            client.progress.value[id]?.let { progress ->
+                printProgress(opts, progress, id, if (taskCount > 1) "task-$id " else "")
             }
-            if (p != null && p.state != dev.turbodl.core.TaskState.QUEUED &&
-                p.state != dev.turbodl.core.TaskState.PROBING &&
-                p.state != dev.turbodl.core.TaskState.DOWNLOADING &&
-                p.state != dev.turbodl.core.TaskState.MERGING
-            ) break
-            delay(100)
+            delay(opts.progressIntervalMs)
         }
+    }
+    val result = try {
+        // Attach to the completion before the bounded SDK history can evict it.
         client.await(id)
     } finally {
+        progressJob.cancel()
         timingJob?.cancel()
     }
 

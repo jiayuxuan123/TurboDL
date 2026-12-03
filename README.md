@@ -1,6 +1,6 @@
 # TurboDL
 
-当前维护版本 **0.5.0.11**。本版改进共享 C++ 内核的高并发分片、定位写入和临时限流恢复。Windows x64 和 Android 四种 ABI 使用与云取 2.8.2 相同的原生内核。详见 [0.5.0.11 更新日志](engineering/maintenance/RELEASE-0.5.0.11.md)与 [0.5.0.10 历史记录](engineering/maintenance/RELEASE-0.5.0.10.md)。
+当前维护版本 **0.5.0.12**。本版改进了断点续传、服务器数据异常时的重试，以及命令行批量下载。云取 2.8.3 的 Windows 和 Android 也使用这一版引擎。详见 [0.5.0.12 更新日志](engineering/maintenance/RELEASE-0.5.0.12.md)和 [0.5.0.11 历史记录](engineering/maintenance/RELEASE-0.5.0.11.md)。
 
 > High-performance multi-threaded download engine SDK — the core remains pure Kotlin/JVM with no Android dependency and is embeddable in any JVM application (including Android). An optional native CLI fast path adds instant startup and a Zig HTTP data plane.
 
@@ -117,7 +117,7 @@ Each fix is covered by a regression test (`RegressionFixesTest.kt`) plus two end
 ## Quick start
 
 在 Android 或 Kotlin/JVM 项目中接入 HTTP 下载，只需引入 `turbodl-core`。
-检出要使用的版本（例如 `v0.5.0.11`），用 JDK 17 或更新版本运行以下命令，把 SDK 安装到本机 Maven 仓库。Windows 下使用 `gradlew.bat`。
+检出要使用的版本（例如 `v0.5.0.12`），用 JDK 17 或更新版本运行以下命令，把 SDK 安装到本机 Maven 仓库。Windows 下使用 `gradlew.bat`。
 
 ```sh
 ./gradlew :turbodl-core:publishToMavenLocal
@@ -127,7 +127,7 @@ Each fix is covered by a regression test (`RegressionFixesTest.kt`) plus two end
 
 ```kotlin
 dependencies {
-    implementation("dev.turbodl:turbodl-core:0.5.0.11")
+    implementation("dev.turbodl:turbodl-core:0.5.0.12")
 }
 ```
 

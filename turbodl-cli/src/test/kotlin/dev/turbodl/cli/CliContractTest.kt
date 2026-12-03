@@ -352,6 +352,24 @@ class CliContractTest {
         }
     }
 
+    @Test
+    fun `large batch completes even when progress snapshots are absent`() {
+        withTempDir { dir ->
+            val count = 300
+            val batch = File(dir, "tasks.txt").apply {
+                writeText((1..count).joinToString("\n") { "http://example.invalid/part-$it.bin" })
+            }
+            val result = runCli(
+                "--batch", batch.absolutePath,
+                "--jobs", "8", "--json", "--dir", dir.absolutePath,
+                progressMode = "no-progress",
+            )
+            assertEquals(0, result.exitCode, result.stderr)
+            assertEquals(count, result.stdout.lineSequence().count { it.contains("\"type\":\"completed\"") })
+            assertTrue(File(dir, "part-$count.bin").isFile)
+        }
+    }
+
     private fun runCli(
         vararg args: String,
         capture: File? = null,
