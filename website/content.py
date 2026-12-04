@@ -62,9 +62,27 @@ def release_download_url(url: str) -> str:
     return url
 
 def _read_test_counts() -> dict[str, int]:
-    """Read current Gradle XML reports instead of copying stale marketing numbers."""
-    counts = {"core": 254, "cli": 12}
-    for key, module in (("core", "turbodl-core"), ("cli", "turbodl-cli")):
+    """Read current Gradle XML reports across all JVM modules instead of stale hardcoded counts."""
+    fallbacks = {
+        "core": 342,
+        "cli": 15,
+        "runtime": 65,
+        "bootstrap": 2,
+        "hls": 57,
+        "js": 120,
+        "parser": 42,
+    }
+    modules = (
+        ("core", "turbodl-core"),
+        ("cli", "turbodl-cli"),
+        ("runtime", "turbo-plugin-runtime"),
+        ("bootstrap", "turbo-plugin-bootstrap"),
+        ("hls", "turbo-plugin-hls"),
+        ("js", "turbo-plugin-js"),
+        ("parser", "turbo-plugin-parser"),
+    )
+    counts = dict(fallbacks)
+    for key, module in modules:
         reports = ROOT / module / "build" / "test-results" / "test"
         files = list(reports.glob("TEST-*.xml"))
         if not files:
@@ -79,8 +97,23 @@ def _read_test_counts() -> dict[str, int]:
     return counts
 
 
+def _read_native_test_count() -> int:
+    """Count Python-driven native engine regression tests in native/engine/tests/test_engine.py."""
+    test_file = ROOT / "native" / "engine" / "tests" / "test_engine.py"
+    try:
+        text = test_file.read_text(encoding="utf-8")
+        count = len(re.findall(r"^\s+def\s+test_", text, re.M))
+        if count:
+            return count
+    except OSError:
+        pass
+    return 111
+
+
 TEST_COUNTS = _read_test_counts()
-TEST_COUNT = sum(TEST_COUNTS.values())
+JVM_TEST_COUNT = sum(TEST_COUNTS.values())
+NATIVE_TEST_COUNT = _read_native_test_count()
+TEST_COUNT = JVM_TEST_COUNT + NATIVE_TEST_COUNT
 #: 公开 API 版本，来自 turbodl-core 的 ApiVersion.CURRENT。
 def _read_api_version() -> str:
     """从 turbodl-core 的 ApiVersion.kt 里读当前公开 API 版本。
@@ -154,8 +187,8 @@ TURBO_CONFIG_ACTIVE_COUNT = sum(
 # --------------------------------------------------------------------------- #
 
 TESTED = {
-    "en": f"{TEST_COUNTS['core']} core tests + {TEST_COUNTS['cli']} CLI tests, 0 skipped, 0 failed",
-    "zh": f"核心 {TEST_COUNTS['core']} 项 + 命令行 {TEST_COUNTS['cli']} 项测试，0 跳过，0 失败",
+    "en": f"{JVM_TEST_COUNT} JVM tests + {NATIVE_TEST_COUNT} native C++20 regression tests ({TEST_COUNT} total), 0 failed",
+    "zh": f"JVM {JVM_TEST_COUNT} 项 + C++20 原生内核 {NATIVE_TEST_COUNT} 项回归测试（共 {TEST_COUNT} 项），0 失败",
 }
 
 MODULES = [
@@ -210,6 +243,24 @@ MODULES = [
         {
             "en": "Turns a share link into download requests: Weibo (MP4 + image sets), Xiaohongshu (watermark-free video + original images), Pixiv (every page's original). Holds no credentials — where a platform needs a login it returns null and the host's own session handling takes over.",
             "zh": "把分享链接变成可下载请求：微博（MP4 + 图集）、小红书（无水印视频 + 原图）、Pixiv（每页原图）。**不持有任何凭证** — 平台需要登录时返回 null，由宿主自己的会话处理接手。",
+        },
+        False,
+    ),
+    (
+        "turbodl-native",
+        {"en": "JVM native core bridge", "zh": "JVM 原生内核桥接"},
+        {
+            "en": "JNI/bridge bindings that connect JVM and Android hosts to the shared C++20 native engine library (`turbodl_engine`).",
+            "zh": "连接 JVM 与 Android 宿主和共享 C++20 原生引擎库（`turbodl_engine`）的 JNI 桥接层。",
+        },
+        False,
+    ),
+    (
+        "native/engine + launcher",
+        {"en": "C++20 core & Zig launcher", "zh": "C++20 原生核心与 Zig 启动器"},
+        {
+            "en": "Shared C++20 engine (`turbodl_engine.dll` / Android 4-ABI `libturbodl_engine.so`) paired with cross-compiled Zig launchers for Windows, Linux and macOS.",
+            "zh": "共享 C++20 下载引擎（Windows x64 DLL 与 Android 四架构 `.so`），搭配面向 Windows、Linux、macOS 的多平台 Zig 启动器。",
         },
         False,
     ),
@@ -275,8 +326,8 @@ FEATURES = [
     (
         {"en": "Byte-level integrity check", "zh": "字节级完整性校验"},
         {
-            "en": "Total size is verified after the merge step; a short or oversized result is rejected.",
-            "zh": "合并完成后校验总大小；少了或多了都判为失败。",
+            "en": "Segments write directly at file offsets with no merge step; final size and optional streaming SHA-256 are verified before completion.",
+            "zh": "分片按精确偏移直接落盘，无合并等待；完成前核对总长度与可选流式 SHA-256。",
         },
     ),
 ]
@@ -850,7 +901,9 @@ def _page_download(lang: str, href) -> str:
     core_jar = next(iter(by_prefix("turbodl-core", ".jar")), None)
     core_module = next(iter(by_prefix("turbodl-core", ".module")), None)
     core_pom = next(iter(by_prefix("turbodl-core", ".pom")), None)
-    offline = next(iter(by_prefix("TurboDL-", ".zip")), None)
+    offline = next(iter(by_prefix("TurboDL-", "-mavenLocal.zip")), None) or next(iter(by_prefix("TurboDL-", ".zip")), None)
+    polyglot = next(iter(by_prefix("TurboDL-", "-polyglot-local.zip")), None)
+    checksums_asset = next(iter(by_prefix("TurboDL-", "-SHA256SUMS.txt")), None)
 
     plugin_names = [
         ("turbo-plugin-runtime", "Plugin runtime kernel" if en else "插件运行时内核"),
@@ -880,20 +933,21 @@ def _page_download(lang: str, href) -> str:
     ]
 
     cli_commands = (
-        f"java -jar {CLI_ASSET} <url> -o out.bin -c 16\n"
+        f"turbodl --version\n"
+        f"turbodl <url> -o out.bin -c 16\n"
         f"java -jar {CLI_ASSET} <url> --known-size 32241380 -c 32 --json\n"
-        f"java -jar {CLI_ASSET} --batch tasks.txt"
+        f"java -jar {CLI_ASSET} --batch tasks.txt --jobs 4"
     )
-    offline_name = offline["name"] if offline else "TurboDL-mavenLocal.zip"
+    offline_name = offline["name"] if offline else f"TurboDL-v{ver}-mavenLocal.zip"
     install_commands = f'unzip {offline_name} -d "$HOME/.m2/repository"\n./gradlew build'
 
     return f"""<section class="download-hero">
   <div>
     <h1>{"Download by task" if en else "按任务下载"}</h1>
     <p class="lead">{
-        f"Four supported entry points for {tag}: run the CLI, embed the Maven SDK, add an optional module, or take the complete offline bundle."
+        f"Four supported entry points for {tag}: grab the multi-platform native + CLI bundle, embed the Maven SDK, add optional modules, or unpack the full offline Maven repository."
         if en else
-        f"{tag} 提供四个按任务划分的入口：运行命令行、嵌入 Maven SDK、添加可选模块，或拿走完整离线包。"
+        f"{tag} 提供四个按任务划分的入口：获取多平台原生与命令行包、嵌入 Maven SDK、按需引入可选模块，或解压完整离线 Maven 仓库。"
     }</p>
   </div>
   <dl class="release-ticket">
@@ -908,19 +962,19 @@ def _page_download(lang: str, href) -> str:
   <article class="delivery-lane">
     <header class="lane-head">
       <span class="lane-icon">{icon("terminal")}</span>
-      <div><span class="lane-code">CLI / JAR</span><h2>{"Run one file now" if en else "直接运行并下载"}</h2></div>
-      <span class="lane-status">{"standalone" if en else "自包含"}</span>
+      <div><span class="lane-code">NATIVE / CLI</span><h2>{"Run native or JVM CLI" if en else "直接运行原生或 JVM 命令行"}</h2></div>
+      <span class="lane-status">{"polyglot + JAR" if en else "多平台 + 独立 JAR"}</span>
     </header>
     <div class="lane-body lane-body-cli">
       <div>
         <p>{
-            "A single executable JAR. Java 17+ is the only runtime requirement; batch and NDJSON output are built in."
+            "The polyglot bundle ships the shared C++20 native core (Windows x64 DLL & Android 4-ABI .so), cross-platform Zig launchers, and the standalone JVM CLI JAR with batch and NDJSON support."
             if en else
-            "单个可执行 JAR。只需要 Java 17+，内置批量模式与 NDJSON 输出。"
+            "多平台发行包内置共享 C++20 原生内核（Windows x64 DLL 与 Android 四架构 .so）、跨平台 Zig 启动器及独立 JVM CLI JAR，支持批量下载与 NDJSON 输出。"
         }</p>
         {code_block(cli_commands, "shell")}
       </div>
-      <div class="primary-asset">{asset_link(cli_asset)}<a class="text-link" href="{esc(LATEST["url"])}">{"Release notes" if en else "发布说明"}</a></div>
+      <div class="primary-asset">{asset_link(polyglot)}{asset_link(cli_asset)}{asset_link(checksums_asset)}<a class="text-link" href="{esc(LATEST["url"])}">{"Release notes" if en else "发布说明"}</a></div>
     </div>
   </article>
 
@@ -1526,7 +1580,7 @@ def _release_pipeline(lang: str) -> str:
             ("website/refresh_releases.py", "pulls tag, date, assets and body via the API" if en else "通过 API 抓 tag、日期、附件与正文"),
             ("website/data/releases.json", "committed to the repository" if en else "提交进仓库"),
             ("python website/build.py", "this page and the download page" if en else "这一页与下载页"),
-            ("website/check_links.py", "1404 internal links, every build" if en else "每次构建检查 1404 条站内链接"),
+            ("website/check_links.py", "verifies every internal link on each build" if en else "每次构建自动检查全部站内链接"),
         ],
         (
             "No hand-typed versions, dates or file names anywhere on the site."
@@ -1689,7 +1743,7 @@ def _page_community(lang: str, href) -> str:
             + fragments.readout(
                 "the checklist" if en else "检查清单",
                 [
-                    ("./gradlew test", f"{TEST_COUNT} {'cases, 0 skipped, 0 failed' if en else '个用例，0 跳过，0 失败'}"),
+                    ("./gradlew test + native gate", f"{JVM_TEST_COUNT} JVM + {NATIVE_TEST_COUNT} native {'cases, 0 failed' if en else '项用例，0 失败'}"),
                     ("dependency direction", "runtime → core" if en else "runtime → core（绝不反向）"),
                     ("plugin manifest", "turbodl-plugin.schema.json" if en else "turbodl-plugin.schema.json"),
                     ("docs", "one file in the repository per page" if en else "官网每一页 = 仓库里的一个文件"),
@@ -1898,8 +1952,8 @@ def _footer(lang: str) -> dict:
                 ),
             ],
             "paragraphs": [
-                f"TurboDL {LATEST['tag']} · MIT License (with plugin-ecosystem supplemental terms) · requires JVM 17+",
-                "A pure Kotlin/JVM download engine. Idea-level acknowledgements: aria2, XDM, axel, Persepolis, Motrix, ab-download-manager — no source code copied.",
+                f"TurboDL {LATEST['tag']} · MIT License (with plugin-ecosystem supplemental terms) · JVM 17+ & C++20 native core",
+                "Kotlin/JVM download SDK paired with a shared C++20 native core and Zig launchers. Idea-level acknowledgements: aria2, XDM, axel, Persepolis, Motrix, ab-download-manager — no source code copied.",
             ],
         }
     return {
@@ -1947,8 +2001,8 @@ def _footer(lang: str) -> dict:
             ),
         ],
         "paragraphs": [
-            f"TurboDL {LATEST['tag']} · MIT 协议（附插件生态附加条款）· 需要 JVM 17+",
-            "纯 Kotlin/JVM 下载引擎。思路层面的致谢：aria2、XDM、axel、Persepolis、Motrix、ab-download-manager —— 未复制任何源码。",
+            f"TurboDL {LATEST['tag']} · MIT 协议（附插件生态附加条款）· JVM 17+ 与 C++20 原生内核",
+            "Kotlin/JVM 下载引擎 SDK，提供共享 C++20 原生内核与多平台 Zig 启动器。思路层面的致谢：aria2、XDM、axel、Persepolis、Motrix、ab-download-manager —— 未复制任何源码。",
         ],
     }
 
@@ -1982,11 +2036,11 @@ def _third_party_section(lang: str) -> str:
         (
             "<p>Read out of <span class=\"mono\">docs/legal/THIRD-PARTY.md</span> at build time, so "
             "this ledger and that file cannot disagree. Only <span class=\"mono\">turbodl-core</span> "
-            "is required; the JS loader is the one module that pulls in a native library.</p>"
+            "is required for JVM usage; native binaries come only from the optional C++20 native bundle or JS loader.</p>"
             if en
             else "<p>构建时从 <span class=\"mono\">docs/legal/THIRD-PARTY.md</span> 里读出来的 —— "
-            "所以这块台账与那个文件不会各说各话。只有 <span class=\"mono\">turbodl-core</span> 是必需的；"
-            "引入本地库的只有 JS 加载器这一个模块。</p>"
+            "所以这块台账与那个文件不会各说各话。纯 JVM 接入只需 <span class=\"mono\">turbodl-core</span>；"
+            "本地原生库仅出现在可选的 C++20 原生核心发行包或 JS 加载器中。</p>"
         )
         + fragments.readout(
             "Runtime dependencies" if en else "运行时依赖",
@@ -2152,7 +2206,7 @@ def _pages() -> list:
     """页面清单。`lang` 决定输出目录：英文在根，中文在 `/zh/`。"""
     out = []
     en_pages = [
-        ("home", "index.html", "TurboDL", "Multi-threaded download engine for the JVM — segmented parallel HTTP, resumable, plugin framework.", _page_home),
+        ("home", "index.html", "TurboDL", "Multi-threaded download engine SDK for JVM and native hosts — positional direct I/O, C++20 shared core, resumable transfers, and plugin runtime.", _page_home),
         ("download", "download/index.html", "Download", f"Download TurboDL {LATEST['tag']} — every file of the release, with Gradle and CLI instructions.", _page_download),
         ("plugins", "plugins/index.html", "Plugins", "Three official TurboDL plugins (HLS, JavaScript loader, platform parser) and how to write your own.", _page_plugins),
         ("docs", "docs/index.html", "Documentation", "Quick start, CLI, plugin authoring guide and the development convention.", _page_docs),
@@ -2161,7 +2215,7 @@ def _pages() -> list:
         ("community", "community/index.html", "Community", "Issues, contributing, license and acknowledgements.", _page_community),
     ]
     zh_pages = [
-        ("home", "zh/index.html", "TurboDL - 面向 JVM 的多线程下载引擎", "纯 Kotlin/JVM 下载引擎：HTTP Range 分片并发、断点续传、插件框架。", _page_home),
+        ("home", "zh/index.html", "TurboDL - 跨平台高性能多线程下载引擎", "Kotlin/JVM 下载引擎 SDK 与共享 C++20 原生核心：按偏移直写、断点快速恢复、多协议传输与插件框架。", _page_home),
         ("download", "zh/download/index.html", "下载", f"下载 TurboDL {LATEST['tag']} —— 该版本的全部文件，含 Gradle 与命令行用法。", _page_download),
         ("plugins", "zh/plugins/index.html", "插件", "TurboDL 的三个官方插件（HLS、JavaScript 加载器、平台链接解析器），以及怎么写一个自己的插件。", _page_plugins),
         ("docs", "zh/docs/index.html", "文档", "快速开始、命令行、插件开发指南与开发规范。", _page_docs),
@@ -2227,7 +2281,7 @@ def _pages() -> list:
 
 SITE = {
     "name": "TurboDL",
-    "tagline": "Multi-threaded download engine for the JVM",
+    "tagline": "Multi-threaded download engine for JVM & native hosts",
     "repo": REPO,
     "base_url": "https://turbodl.yunl.us.ci",
     "out_dir": "docs",

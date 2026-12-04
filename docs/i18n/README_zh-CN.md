@@ -1,44 +1,52 @@
 # TurboDL
 
-> 高性能多线程下载引擎 SDK —— 纯 Kotlin/JVM，无 Android 依赖，可被任意 JVM 应用（含 Android）直接集成。
+当前维护版本 **0.5.0.12**。本版改进了断点续传、服务器数据异常时的重试，以及命令行批量下载。云取 2.8.3 的 Windows 和 Android 也使用这一版原生核心。详见 [0.5.0.12 更新日志](../../engineering/maintenance/RELEASE-0.5.0.12.md)。
+
+> 高性能多线程下载引擎 SDK —— 核心为纯 Kotlin/JVM（无 Android 或插件框架依赖），同时提供共享 **C++20 原生内核**（Windows x64 与 Android 四架构）以及跨平台 Zig 启动器。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 
 **语言：** [English](../../README.md) · 简体中文 · [繁體中文](README_zh-TW.md) · [日本語](README_ja.md) · [한국어](README_ko.md) · [Deutsch](README_de.md)
 
-**官网：**[jiayuxuan123.github.io/TurboDL](https://jiayuxuan123.github.io/TurboDL/) —— 文档、插件开发指南、下载页
+**官网：**[turbodl.yunl.us.ci](https://turbodl.yunl.us.ci/) —— 下载、工程手册、插件开发指南、更新日志
 
-TurboDL 是一个从零编写的多线程下载内核。它**只参考**了业界成熟下载器（aria2、IDM/XDM、axel、Persepolis、Motrix、ab-download-manager）的架构与算法**思想**，未复制任何一方的源码，因此以宽松的 **MIT（附插件生态追加条款）** 许可发布，可自由用于开源或商业项目。
+TurboDL 是一个从零编写的多线程下载内核。它只参考了业界成熟下载器（aria2、IDM/XDM、axel、Persepolis、Motrix、ab-download-manager）的架构与算法思想，**未复制任何源码**，以宽松的 **MIT（附插件生态追加条款）** 协议发布，可自由用于开源或商业项目。
 
-## 特性
+## 核心特性
 
-- **多线程分段下载**：HTTP Range 分片并发，连接复用（HTTP/2 多路复用 + keep-alive）。
-- **失败归因不连坐**：每个分片记住**自己**最后一次失败原因；某个分片耗尽重试而打断其它请求时，被打断的分片**不消耗**自己的重试预算。一条抖动连接既不会拖垮整个任务，也不会让报错信息指错人（旧版会出现"重试 6 次仍失败（Canceled）"而 Canceled 其实来自别的分片）。
-- **动态分段**：细粒度预分块 + 工作窃取，慢连接不拖累整体，消除"最后一块单线程收尾"的长尾（IDM/XDM 思想）。
-- **顺序分片优先**：靠前的分片优先下载，便于边下边预览/播放（axel/Persepolis 思想）。
-- **健壮的回退与重试**：
-  - 服务器不支持 / 忽略 Range → 自动回退整文件单流下载；
-  - 个别分片坏块 / 超时 → **仅重试该分片**，不作废整个任务；
-  - 校验实际返回字节是否匹配请求的 Range 区间（防服务器篡改 Range 返回整文件）。
-- **克制的自适应**：**只有**在收到 429/503 或连续失败达到阈值时才乘性下调并发；普通网速波动**绝不**主动减少线程（不照搬 AIMD 抖动判断）。
-- **断点续传**：分片持久化，暂停/恢复从磁盘真实进度继续。
-- **字节级完整性校验**：合并后校验总大小，杜绝损坏文件。
+- **按偏移定位直写（零合并等待）**：HTTP Range 并发分片直接按精确偏移写入目标文件，不产生数百个临时小文件，也消除下载到 99% 卡在合并的问题。
+- **ETA 收尾接管与动态分片**：按各连接 EWMA 速率预测剩余时间，空闲连接接管最慢分片尾部；收尾交接边界受保护，旧写入不会覆盖新连接负责的区间。
+- **单次扫描断点续传与完整性核验**：分片进度原子落盘并带文件身份检查，原生内核在一次有序扫描中完成分块校验与进度重建；传入 `expectedSha256` 可在完成前流式校验 SHA-256。
+- **多源镜像优选与容错**：通过 `DownloadRequest.mirrors` 传入备用镜像，引擎自动测速路由、故障切换，并拦截大小不一致的源站；跨源重定向不泄露敏感请求头。
+- **失败归因与克制自适应**：每个分片独立记录失败原因，被其他分片打断的请求不消耗自身重试预算；仅在服务端 429/503 背压或稳定吞吐窗口证明冗余时才收敛并发。
+- **全局资源预算**：FIFO 原子任务槽与 `maxTotalConnections` 全局连接上限，防止多任务同时拉爆宿主与路由连接数；支持任务级不可变策略 `TaskTransferPolicy`。
+- **共享 C++20 原生核心与多平台 CLI**：除纯 JVM SDK 外，提供与云取 2.8.3 共用的 C++20 原生核心（HTTP/1.1/2/3、FTP/SFTP、HLS/DASH、BT/磁力）与跨平台 Zig 启动器。
 
-## 9 项引擎能力
+## 引擎能力与主要配置
 
 | 能力 | 配置项 |
 |---|---|
-| 全局速度限制 | `globalSpeedLimitBytesPerSec`（令牌桶，0=不限） |
-| 线程数（最高 256） | `maxConnectionsPerTask`（1..256） |
+| 全局速度限制 | `globalSpeedLimitBytesPerSec`（令牌桶，0 = 不限速） |
+| 单任务连接上限 | `maxConnectionsPerTask`（1..256） |
 | 并发任务数 | `maxConcurrentTasks`（1..64） |
-| 最大下载重试次数 | `maxRetries`（0..50） |
-| 动态分段 | `dynamicSegmentation`（true/false） |
-| 手动/自动代理 | `proxy = Direct / System / Manual(HTTP,SOCKS,鉴权) / Pac(url)` |
-| DNS 配置 | `dns = System / StaticHosts / DoH(url)` |
-| 忽略 SSL | `trustAllCerts` |
-| 主题 | 由上层 App 负责（SDK 不涉及 UI 渲染） |
+| 全局连接总预算 | `maxTotalConnections`（0 = 不限） |
+| 终态 SHA-256 校验 | `DownloadRequest.expectedSha256` |
+| 最大重试次数 | `maxRetries`（0..50） |
+| 动态分片与收尾托管 | `dynamicSegmentation` / `tailAssist` |
+| 代理 | `proxy = Direct / System / Manual(HTTP,SOCKS,鉴权) / Pac(url)` |
+| DNS | `dns = System / StaticHosts / DoH(url)` |
+| 备用镜像源 | `DownloadRequest.mirrors` |
+| 忽略 SSL（调试用） | `trustAllCerts` |
 
 ## 快速开始
+
+从 Release 下载 `TurboDL-v0.5.0.12-mavenLocal.zip` 解压到 `~/.m2/repository`（或在源码根目录执行 `./gradlew :turbodl-core:publishToMavenLocal`），然后在宿主项目中引入依赖：
+
+```kotlin
+dependencies {
+    implementation("dev.turbodl:turbodl-core:0.5.0.12")
+}
+```
 
 ```kotlin
 import dev.turbodl.core.*
@@ -47,14 +55,13 @@ import java.io.File
 val client = TurboClient(
     TurboConfig(
         maxConnectionsPerTask = 16,
-        globalSpeedLimitBytesPerSec = 0,        // 不限速
-        dynamicSegmentation = true,
+        globalSpeedLimitBytesPerSec = 0,
+        adaptiveConcurrency = true,
         proxy = ProxyMode.Direct,
         dns = DnsMode.System,
     )
 )
 
-// 提交任务
 val id = client.submit(
     DownloadRequest(
         url = "https://example.com/big.zip",
@@ -62,75 +69,46 @@ val id = client.submit(
     )
 )
 
-// 观测进度事件
-scope.launch {
-    client.events.collect { event ->
-        when (event) {
-            is TurboEvent.Progress -> println("${event.progress.percent}%  ${event.progress.speedBytesPerSec} B/s")
-            is TurboEvent.Completed -> println("完成: ${event.file}")
-            is TurboEvent.Failed -> println("失败: ${event.reason}")
-            else -> {}
-        }
-    }
-}
-
-// 挂起直到完成
-val result = client.await(id)   // Result<File>
-
-// 控制
-client.pause(id)
-client.resume(id)
-client.cancel(id, deleteOutput = true)
-
+val result = client.await(id) // Result<File>
 client.shutdown()
 ```
 
-## 命令行
+## 命令行（原生启动器与独立 JVM JAR）
 
+从官网下载页获取多平台包 `TurboDL-v0.5.0.12-polyglot-local.zip` 或独立可执行包 `turbodl-cli-all.jar`（需要 Java 17+）：
+
+```bash
+# 多平台原生命令行
+turbodl --version
+turbodl <url> -o out.bin -c 16
+
+# 独立 JVM CLI（支持已知大小跳过探测、NDJSON 事件流与批量任务）
+java -jar turbodl-cli-all.jar <url> -o out.bin -c 16
+java -jar turbodl-cli-all.jar <url> --known-size 32241380 -c 32 --json
+java -jar turbodl-cli-all.jar --batch tasks.txt --jobs 4
 ```
-./gradlew :turbodl-cli:installDist
-./turbodl-cli/build/install/turbodl-cli/bin/turbodl <url> [输出文件] --threads 16 --limit 0 [--insecure] [--no-dynamic]
+
+## 模块结构
+
+- `turbodl-core`：核心下载引擎 SDK（独立可用，零插件框架依赖）。
+- `turbodl-native`：JVM / Android 对接共享 C++20 原生核心的桥接层。
+- `native/engine` + `native/launcher`：共享 C++20 原生引擎核心（Windows x64 DLL 与 Android 四架构 `.so`）以及跨平台 Zig 启动器。
+- `turbodl-cli`：独立命令行工具（`fatJar`），支持批量任务与 NDJSON 输出。
+- `turbo-plugin-runtime`：可选插件运行时内核（生命周期、清理、事件总线、服务注册表、扩展点、版本握手与诊断）。
+- `turbo-plugin-bootstrap`：可选基础装配模块。
+- `turbo-plugin-hls`：可选 JVM HLS 点播协议插件（支持并发分片、AES-128 解密与字节范围，明确拒绝直播与 DRM）。
+- `turbo-plugin-js`：可选 JavaScript 插件加载器（内嵌 QuickJS，每脚本独立 runtime 与 context）。
+- `turbo-plugin-parser`：可选平台链接解析插件（微博、小红书、Pixiv，不持有凭证）。
+- `demo`：可运行集成示例。
+
+## 构建与测试
+
+```bash
+./gradlew test                 # 运行全部 JVM 模块测试
+./gradlew :turbodl-cli:fatJar  # 构建独立命令行 JAR
 ```
 
-## 构建
+## 插件文档与许可
 
-```
-./gradlew build        # 编译 + 运行单元测试
-```
-
-单元测试用内嵌 HTTP(Range) 服务器覆盖：多线程字节级正确性、动态分段、Range 不支持回退、Range 被篡改回退、瞬时 503 仅重试分片、全局限速。
-
-## 模块
-
-- `turbodl-core`：下载引擎 SDK（对外发布的库，独立可用，不依赖插件框架）。
-- `turbodl-cli`：命令行示例，演示 SDK 用法。
-- `turbo-plugin-runtime`：**可选**插件运行时内核（生命周期/disposer/事件总线/服务注册/扩展点/版本握手/诊断）。core 不依赖它；不引入时 core 照常工作。
-- `turbo-plugin-bootstrap`：**可选**引导模块，一键装配基础插件（Kotlin 加载器 + HTTP 后端）；非强制依赖。
-- `turbo-plugin-hls`：**可选** HLS VOD 协议适配插件 —— 解析 master/media M3U8 播放列表、并发下载分段（分段级重试）、AES-128 解密、支持 EXT-X-BYTERANGE，按序返回分片交由引擎合并。以路由 `DownloadBackend` 注册；不支持的构造（直播流、DRM/SAMPLE-AES、fMP4 EXT-X-MAP、discontinuity）显式失败而非产出损坏文件。此外声明支持 `hls` 协议（清单 `protocols` 字段 + 加载期的 `ProtocolClaim`；声明不授予权限、也不参与路由，`.m3u8` 仍由 `DownloadBackend` 谓词负责）。
-- `turbo-plugin-js`：**可选**的 JavaScript 插件加载器 —— 加载用 JavaScript 编写的 TurboDL 插件。内嵌 QuickJS（每个脚本一个 runtime、一个 context），为脚本提供一套稳定的 `host`/`plugin` ABI（http、crypto、log、storage、env、time、timers 等粗粒度能力）。它把 JS 侧的链接解析器与任务钩子桥接到普通扩展点上，卸载时按 `ACTIVE → STOPPING → DRAINING → DISPOSED` 四步走，绝不在脚本仍在执行时关闭 runtime。只有这个模块会引入 JS 引擎；不引入它，QuickJS 就不会进入你的 classpath。
-- `demo`：三个可运行示例 —— Kotlin 原生插件、bootstrap 使用、Shim 适配器模板。运行：`./gradlew :demo:run --args="1"`（或 `2`、`3`、`all`）。
-
-## 插件框架（可选）
-
-TurboDL 既是独立引擎，**也是**可选的插件平台。三条设计理念：
-
-1. **内核独立可用**：`turbodl-core` 是完整的多线程引擎，零插件依赖，插件严格为增量。
-2. **一切皆插件，内核仅机制**：运行时内核不认识任何协议 —— 只提供生命周期、清理（disposer）、服务注册表、类型安全事件总线、扩展点注册表、版本握手与诊断。Kotlin 加载器、HTTP 后端、HLS 后端都是普通插件。
-3. **混合 A+B**：core 内置 HTTP 后端（A）；插件后端可覆盖它或经注册表新增协议（B）—— 且 core 从不依赖运行时。依赖方向严格：`runtime → core`，绝不反向。
-
-版本化的公开 API（`ApiVersion`，当前 `1.0.0`）加上加载期握手，意味着未来 core 的破坏性发布会**显式失败**（插件被标为 `INCOMPATIBLE` 且绝不加载），而非静默损坏行为。
-
-插件文档：
-- [插件接入教程](../plugins/README.md) —— 如何构建并接入插件。
-- [开发协定](../plugins/CONVENTION.md) —— 官方兼容性规则手册（稳定 API、版本、命名、安全）。
-- [插件市场](../plugins/MARKET.md) —— 经 GitHub 标签 + `turbodl-plugin.json` 清单发布/发现插件。
-- [JavaScript 插件](../../turbo-plugin-js/README.md) —— 用 JavaScript 编写插件（内嵌 QuickJS）。
-
-## 设计说明与致谢
-
-TurboDL 的设计吸收了以下开源项目的思想（仅思想，**未复制源码**），在此致谢：
-[aria2](https://github.com/aria2/aria2)、[Xtreme Download Manager](https://github.com/subhra74/xdm)、[axel](https://github.com/axel-download-accelerator/axel)、[Persepolis](https://github.com/persepolisdm/persepolis)、[Motrix](https://github.com/agalwood/Motrix)、[ab-download-manager](https://github.com/amir1376/ab-download-manager)。
-
-## 许可
-
-[MIT License](../../LICENSE)，附「插件生态追加条款」（澄清插件为独立作品、可自选许可，不因通过公开 API/扩展点交互而被视为衍生作品）。
+- [插件接入教程](../plugins/README.md) · [开发规范](../plugins/CONVENTION.md) · [插件市场](../plugins/MARKET.md) · [JavaScript 插件](../../turbo-plugin-js/README.md)
+- 开源协议：[MIT License](../../LICENSE)（附插件生态追加条款）。

@@ -21,8 +21,17 @@ TurboDL 自己的代码是 MIT 协议（见 [LICENSE](../../../LICENSE)）。
 
 只有 `turbodl-core` 是必需的。`turbo-plugin-*` 与 `turbodl-cli` 按需引入：
 
-- `turbo-plugin-js` 才引入 quickjs-kt 与 QuickJS 的原生库。**不用 JS 插件就不会带上它们。**
+- `turbo-plugin-js` 是唯一引入 quickjs-kt 与 QuickJS 原生库的 JVM 模块。**不用 JS 插件就不会带上它们。**
 - `turbo-plugin-hls`、`turbo-plugin-bootstrap` 只依赖 core 与 runtime，不引入额外第三方库。
+
+## 可选 C++20 原生内核的依赖
+
+如果你使用随多平台包（`TurboDL-v*-polyglot-local.zip`）分发的共享 C++20 原生引擎（`turbodl_engine.dll` / `libturbodl_engine.so`），其锁定的第三方原生依赖记录在 `native/engine/dependencies.lock.json` 中，包含：
+
+- **网络与加密传输**：`curl`、`LibreSSL`、`nghttp2`、`nghttp3`、`ngtcp2`、`libssh2`
+- **媒体、BT 与本地状态**：`FFmpeg`（LGPL-2.1-or-later，已禁用 GPL 与非自由组件）、`libtorrent-rasterbar`、`Boost` 头文件、`pugixml`、`SQLite`（公有领域）
+
+仅以纯 JVM 方式引入 `turbodl-core` 时，不会引入上述任何原生库。
 
 ## 构建期工具
 

@@ -53,19 +53,19 @@ def _hero_ide(lang: str) -> str:
     )
 
     cli_html = _code_lines([
-        '<span class="tok-cm"># JVM multi-connection CLI</span>',
-        f'<span class="tok-fn">java</span> <span class="tok-flag">-jar</span> {cli} <span class="tok-str">&lt;url&gt;</span> <span class="tok-flag">-o</span> out.bin <span class="tok-flag">-c</span> <span class="tok-num">16</span>',
+        '<span class="tok-cm"># Native C++20 core via Zig launcher</span>',
+        '<span class="tok-fn">turbodl</span> <span class="tok-flag">--version</span>',
+        '<span class="tok-fn">turbodl</span> <span class="tok-str">&lt;url&gt;</span> <span class="tok-flag">-o</span> out.bin <span class="tok-flag">-c</span> <span class="tok-num">16</span>',
         "",
-        '<span class="tok-cm"># Scriptable NDJSON event stream + known size</span>',
+        '<span class="tok-cm"># Standalone JVM CLI + NDJSON stream &amp; batch</span>',
         f'<span class="tok-fn">java</span> <span class="tok-flag">-jar</span> {cli} <span class="tok-str">&lt;url&gt;</span> <span class="tok-flag">--known-size</span> <span class="tok-num">32241380</span> <span class="tok-flag">--json</span>',
-        "",
-        '<span class="tok-cm"># Optional Zig native fast path (zero JVM startup)</span>',
-        '<span class="tok-fn">turbodl</span> <span class="tok-kw">native</span> <span class="tok-str">&lt;url&gt;</span> <span class="tok-flag">-o</span> out.bin',
+        f'<span class="tok-fn">java</span> <span class="tok-flag">-jar</span> {cli} <span class="tok-flag">--batch</span> tasks.txt <span class="tok-flag">--jobs</span> <span class="tok-num">4</span>',
     ])
     cli_raw = (
-        f'java -jar {F.CLI_ASSET} <url> -o out.bin -c 16\n'
+        'turbodl --version\n'
+        'turbodl <url> -o out.bin -c 16\n'
         f'java -jar {F.CLI_ASSET} <url> --known-size 32241380 --json\n'
-        'turbodl native <url> -o out.bin'
+        f'java -jar {F.CLI_ASSET} --batch tasks.txt --jobs 4'
     )
 
     ndjson_html = _code_lines([
@@ -85,7 +85,7 @@ def _hero_ide(lang: str) -> str:
 
     tabs = [
         ("kotlin", "Download.kt", kotlin_html, kotlin_raw, "Kotlin / JVM 17+ · Zero plugin deps" if en else "Kotlin / JVM 17+ · 核心零插件依赖"),
-        ("cli", "CLI / Native", cli_html, cli_raw, "Executable JAR + optional Zig data plane" if en else "可执行 JAR + 可选 Zig 原生数据面"),
+        ("cli", "CLI / Native", cli_html, cli_raw, "C++20 native launcher + standalone JVM JAR" if en else "C++20 原生启动器 + 独立 JVM CLI JAR"),
         ("ndjson", "events.ndjson", ndjson_html, ndjson_raw, "Structured stdout stream for hosts & CI" if en else "面向宿主与脚本的结构化 NDJSON 流"),
     ]
     btns = []
@@ -123,20 +123,20 @@ def _hero(lang: str, href) -> str:
     en = lang == "en"
     F = _facts()
     headline = (
-        '<span class="accent-text">High-performance</span><br>JVM download engine'
+        '<span class="accent-text">High-performance</span><br>cross-platform download engine'
         if en
-        else '面向 JVM 的<br><span class="accent-text">高性能</span>多线程下载引擎'
+        else '跨平台<br><span class="accent-text">高性能</span>多线程下载引擎'
     )
     lead = (
-        "Pure Kotlin/JVM segmented HTTP Range transfers with positional direct writes, ETA-driven tail assist, "
-        "resumable sidecars, and SHA-256 verification. Zero UI lock-in, zero required plugin dependencies."
+        "Kotlin/JVM segmented HTTP Range SDK paired with a shared C++20 native core and Zig launchers. "
+        "Positional direct writes, ETA-driven tail assist, single-pass resume verification, and SHA-256 integrity checks."
         if en
-        else "纯 Kotlin/JVM 构建的 HTTP Range 并发下载引擎。支持偏移定位直写（零合并等待）、ETA 收尾托管、断点续传与 SHA-256 校验，不绑死界面，核心零插件依赖。"
+        else "Kotlin/JVM 下载引擎 SDK，搭配共享 C++20 原生内核与跨平台 Zig 启动器。支持按偏移定位直写、ETA 收尾托管、单次扫描断点校验与 SHA-256 核验，核心零插件依赖。"
     )
     pill_text = (
-        f'{F.LATEST["tag"]} · Kotlin/JVM 17+ · Optional Zig native fast path'
+        f'{F.LATEST["tag"]} · JVM 17+ SDK · Shared C++20 native core'
         if en
-        else f'{F.LATEST["tag"]} · Kotlin/JVM 17+ · 支持可选 Zig 原生快路径'
+        else f'{F.LATEST["tag"]} · JVM 17+ SDK · 共享 C++20 原生内核'
     )
     coord = f'implementation("dev.turbodl:turbodl-core:{F.LATEST_VERSION}")'
     return f"""<section class="home-hero">
@@ -166,10 +166,10 @@ def _metrics_strip(lang: str) -> str:
     en = lang == "en"
     F = _facts()
     items = [
-        ("57×", "Positional write speedup" if en else "定位直写提速", "11 ms vs. 627 ms (16 MB / 512 temp files)" if en else "16 MB 实测 11 ms 对比 512 分片合并 627 ms"),
+        ("57×", "Positional write speedup" if en else "定位直写提速", "11 ms vs. 627 ms (16 MB / 512 temp files)" if en else "16&nbsp;MB 实测 11&nbsp;ms 对比 512 分片合并 627&nbsp;ms"),
         ("0 ms", "Post-download merge" if en else "落盘合并耗时", "Writes directly at file offsets; no 99% stall" if en else "直接按偏移写入目标文件，消除 99% 卡顿"),
-        ("2.44×", "Zig native fast path" if en else "Zig 原生数据面", "p50 throughput on 32 MiB A/B benchmark" if en else "32 MiB A/B 实测相对 JVM 路径 p50 提速"),
-        (str(F.TEST_COUNT), "Automated tests" if en else "自动化测试用例", "Core + CLI regression suite passing (JVM 17+)" if en else "核心与 CLI 回归测试全绿守护（JVM 17+）"),
+        ("C++20", "Shared native core" if en else "共享原生内核", "Windows x64 + 4 Android ABIs, synced with YunGet 2.8.3" if en else "Windows x64 与 Android 四架构共用，与云取 2.8.3 一致"),
+        (str(F.TEST_COUNT), "Automated tests" if en else "自动化测试用例", f"{F.JVM_TEST_COUNT} JVM + {F.NATIVE_TEST_COUNT} native regression cases passing" if en else f"JVM {F.JVM_TEST_COUNT} 项 + 原生内核 {F.NATIVE_TEST_COUNT} 项回归测试全绿"),
     ]
     cards = "".join(
         '<div class="metric-cell">'
@@ -285,29 +285,43 @@ def _bento_highlights(lang: str) -> str:
         )
         + "</p></article>"
         '<article class="bento-card">'
-        f'<h3>{"Optional Zig native fast path" if en else "可选 Zig 原生极速路径"}</h3>'
+        f'<h3>{"Shared C++20 native core & Zig launcher" if en else "共享 C++20 原生内核与多平台启动器"}</h3>'
         "<p>"
         + (
-            "Run turbodl native <url> for instant zero-JVM startup HTTP Range downloads while keeping the full Kotlin/JVM SDK & plugin runtime intact."
+            "Ships a unified C++20 core (Windows x64 DLL and 4 Android ABIs) plus cross-compiled Zig launchers, while keeping the pure Kotlin/JVM SDK and plugin runtime intact."
             if en
-            else "支持 turbodl native <url> 零 JVM 启动直连下载，同时完整保留 Kotlin/JVM SDK 与插件生态能力。"
+            else "提供 Windows x64 与 Android 四架构共用的 C++20 原生核心及多平台 Zig 启动器，同时完整保留纯 Kotlin/JVM SDK 与插件生态。"
         )
         + "</p></article>"
         "</div>",
     )
 
 
+def _fmt_ms(name: str, fallback: str) -> str:
+    raw = _value(name, fallback).replace("_", "")
+    return f"{int(raw):,} ms" if raw.isdigit() else raw
+
+
+def _fmt_bytes_default(name: str, fallback: str) -> str:
+    raw = _value(name, fallback).replace("_", "")
+    if raw == "16L * 1024 * 1024":
+        return "16 MiB"
+    if raw == "8L * 1024":
+        return "8 KiB"
+    return raw
+
+
 def _operating_defaults(lang: str) -> str:
     en = lang == "en"
     rows = [
-        ['<span class="mono">maxConnectionsPerTask</span>', '<span class="data-value">16</span>', "1..256", "Default concurrent connections per task." if en else "单任务默认并发连接数。"],
-        ['<span class="mono">maxConcurrentTasks</span>', '<span class="data-value">3</span>', "1..64", "Bounded active task queue." if en else "并发活跃任务上限。"],
-        ['<span class="mono">segmentsPerConnection</span>', '<span class="data-value">4</span>', "1..64", "Work-stealing reserve per lane." if en else "每条连接的工作窃取分片余量。"],
-        ['<span class="mono">blockSize</span>', '<span class="data-value">16 MiB</span>', "Upper bound" if en else "单块上限", "Limits HTTP request fan-out on large files." if en else "限制大文件请求扇出数量。"],
-        ['<span class="mono">tailAssistMinBytes</span>', '<span class="data-value">8 KiB</span>', "Tail threshold" if en else "收尾阈值", "Minimum remaining span eligible for tail assist." if en else "低于该大小不再拆分尾部。"],
-        ['<span class="mono">maxRetries</span>', '<span class="data-value">5</span>', "0..50", "Per-segment retry budget." if en else "单个分片的最大重试次数。"],
-        ['<span class="mono">probeTimeoutMs</span>', '<span class="data-value">6,000 ms</span>', "Min 1,000" if en else "最小 1,000", "Bounded metadata probe timeout." if en else "有界元信息探测超时。"],
-        ['<span class="mono">stallTimeoutMs</span>', '<span class="data-value">45,000 ms</span>', "0 = off" if en else "0 = 关闭", "Detects stalled sockets without tripping on jitter." if en else "检测半死连接，不误判普通网络抖动。"],
+        ['<span class="mono">maxConnectionsPerTask</span>', f'<span class="data-value">{esc(_value("maxConnectionsPerTask", "16"))}</span>', "1..256", "Default concurrent connections per task." if en else "单任务默认并发连接数。"],
+        ['<span class="mono">maxConcurrentTasks</span>', f'<span class="data-value">{esc(_value("maxConcurrentTasks", "3"))}</span>', "1..64", "Bounded active task queue." if en else "并发活跃任务上限。"],
+        ['<span class="mono">segmentsPerConnection</span>', f'<span class="data-value">{esc(_value("segmentsPerConnection", "4"))}</span>', "1..64", "Work-stealing reserve per lane." if en else "每条连接的工作窃取分片余量。"],
+        ['<span class="mono">blockSize</span>', f'<span class="data-value">{esc(_fmt_bytes_default("blockSize", "16 MiB"))}</span>', "Upper bound" if en else "单块上限", "Limits HTTP request fan-out on large files." if en else "限制大文件请求扇出数量。"],
+        ['<span class="mono">tailAssistMinBytes</span>', f'<span class="data-value">{esc(_fmt_bytes_default("tailAssistMinBytes", "8 KiB"))}</span>', "Tail threshold" if en else "收尾阈值", "Minimum remaining span eligible for tail assist." if en else "低于该大小不再拆分尾部。"],
+        ['<span class="mono">maxRetries</span>', f'<span class="data-value">{esc(_value("maxRetries", "5"))}</span>', "0..50", "Per-segment retry budget." if en else "单个分片的最大重试次数。"],
+        ['<span class="mono">probeTimeoutMs</span>', f'<span class="data-value">{esc(_fmt_ms("probeTimeoutMs", "6_000"))}</span>', "Min 1,000" if en else "最小 1,000", "Bounded metadata probe timeout." if en else "有界元信息探测超时。"],
+        ['<span class="mono">stallTimeoutMs</span>', f'<span class="data-value">{esc(_fmt_ms("stallTimeoutMs", "30_000"))}</span>', "0 = off" if en else "0 = 关闭", "Detects stalled sockets without tripping on jitter." if en else "检测半死连接，不误判普通网络抖动。"],
     ]
     return section(
         "Operating defaults" if en else "默认运行参数",
@@ -372,22 +386,25 @@ def _controls(lang: str) -> str:
 
 def _modules(lang: str) -> str:
     en = lang == "en"
-    rows = [
-        ['<span class="mono">turbodl-core</span>', '<span class="scope-pill is-req">' + ("Required" if en else "必需") + "</span>", "HTTP Range engine, resume, retry, bounded queue, DNS and proxy." if en else "HTTP Range 分片引擎、续传、重试、队列与 DNS/代理。"],
-        ['<span class="mono">turbo-plugin-runtime</span>', '<span class="scope-pill">' + ("Optional" if en else "可选") + "</span>", "Plugin lifecycle, disposal, services, event bus, extension points." if en else "插件生命周期、清理、服务注册、事件总线与扩展点。"],
-        ['<span class="mono">turbo-plugin-bootstrap</span>', '<span class="scope-pill">' + ("Optional" if en else "可选") + "</span>", "One-call assembly for plugin runtime and default HTTP backend." if en else "一行代码装配基础插件运行时与 HTTP 后端。"],
-        ['<span class="mono">turbo-plugin-hls</span>', '<span class="scope-pill">' + ("Optional" if en else "可选") + "</span>", "HLS VOD playlists, concurrent segments, AES-128 decryption." if en else "HLS 点播清单解析、分片并发与 AES-128 解密。"],
-        ['<span class="mono">turbo-plugin-js</span>', '<span class="scope-pill">' + ("Optional" if en else "可选") + "</span>", "QuickJS loader for sandboxed JavaScript plugins." if en else "基于 QuickJS 的 JavaScript 插件加载器。"],
-        ['<span class="mono">turbo-plugin-parser</span>', '<span class="scope-pill">' + ("Optional" if en else "可选") + "</span>", "Share-link parser for Weibo, Xiaohongshu, and Pixiv." if en else "微博、小红书与 Pixiv 分享链接解析器。"],
-        ['<span class="mono">turbodl-cli</span>', '<span class="scope-pill">' + ("Standalone" if en else "独立工具") + "</span>", "Executable JAR over the SDK with batch mode and NDJSON output." if en else "独立命令行 JAR，支持批量任务与 NDJSON 输出。"],
-    ]
+    F = _facts()
+    rows = []
+    for artifact, _role, desc, required in F.MODULES:
+        if required:
+            scope = '<span class="scope-pill is-req">' + ("Required" if en else "必需") + "</span>"
+        elif artifact == "turbodl-cli":
+            scope = '<span class="scope-pill">' + ("Standalone" if en else "独立工具") + "</span>"
+        elif artifact.startswith("native/"):
+            scope = '<span class="scope-pill">' + ("Native" if en else "原生核心") + "</span>"
+        else:
+            scope = '<span class="scope-pill">' + ("Optional" if en else "可选") + "</span>"
+        rows.append([f'<span class="mono">{esc(artifact)}</span>', scope, md_inline(desc[lang])])
     return section(
-        "Modular repository architecture" if en else "七个独立构件，单向清晰依赖",
+        "Modular repository architecture" if en else "清晰分层的模块化架构",
         '<p class="section-lead">'
         + (
-            "Core works alone with zero plugin dependency. Optional modules add protocol and host support without reversing dependencies."
+            "Core works alone with zero plugin dependency. Optional JVM plugins, native bridge, and the shared C++20 core compose cleanly without reversing dependencies."
             if en
-            else "核心模块独立可用、零插件依赖，其余模块按需单向依赖核心。"
+            else "核心模块独立可用、零插件依赖，其余插件模块、原生桥接与共享 C++20 核心按需组合、单向依赖。"
         )
         + "</p>"
         + table(
@@ -460,9 +477,9 @@ def _closing(lang: str, href) -> str:
         f'<h2>{"Start integrating TurboDL " + F.LATEST["tag"] if en else "开始集成 TurboDL " + F.LATEST["tag"]}</h2>'
         '<p>'
         + (
-            "Grab the offline Maven repository bundle or standalone CLI JAR, verified by 356 automated tests."
+            f"Grab the polyglot native bundle, offline Maven repository, or standalone CLI JAR — backed by {F.TEST_COUNT} automated tests ({F.JVM_TEST_COUNT} JVM + {F.NATIVE_TEST_COUNT} native)."
             if en
-            else "获取离线 Maven 仓库包或独立命令行 JAR，附带完整文档与 356 个自动化测试保障。"
+            else f"获取多平台原生发行包、离线 Maven 仓库包或独立命令行 JAR，由 {F.TEST_COUNT} 项自动化测试守护（JVM {F.JVM_TEST_COUNT} 项 + C++20 原生内核 {F.NATIVE_TEST_COUNT} 项）。"
         )
         + "</p>"
         '<div class="coordinate-row"><code id="core-coordinate">'

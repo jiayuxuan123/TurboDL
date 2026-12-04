@@ -23,10 +23,19 @@ closed-source commercial integration is unproblematic.
 
 Only `turbodl-core` is required. Plugins and the CLI are opt-in:
 
-- `turbo-plugin-js` is the only module that pulls in quickjs-kt and the bundled QuickJS native
+- `turbo-plugin-js` is the only JVM module that pulls in quickjs-kt and the bundled QuickJS native
   library. **If you do not use the JS loader, none of it is on your classpath.**
 - `turbo-plugin-hls` and `turbo-plugin-bootstrap` depend only on core and runtime, adding no
   third-party libraries.
+
+## Optional C++20 native core dependencies
+
+If you ship the optional shared C++20 native engine (`turbodl_engine.dll` / `libturbodl_engine.so`, distributed inside `TurboDL-v*-polyglot-local.zip`), its pinned third-party libraries are tracked in `native/engine/dependencies.lock.json` and include:
+
+- **Transport & TLS**: `curl`, `LibreSSL`, `nghttp2`, `nghttp3`, `ngtcp2`, `libssh2`
+- **Media, Torrent & State**: `FFmpeg` (LGPL-2.1-or-later build with GPL/nonfree disabled), `libtorrent-rasterbar`, `Boost` headers, `pugixml`, `SQLite` (public domain)
+
+Pure JVM consumers of `turbodl-core` do not pull in any of these native libraries.
 
 ## Build-time tooling
 

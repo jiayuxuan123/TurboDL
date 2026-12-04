@@ -2,11 +2,11 @@
 
 当前维护版本 **0.5.0.12**。本版改进了断点续传、服务器数据异常时的重试，以及命令行批量下载。云取 2.8.3 的 Windows 和 Android 也使用这一版引擎。详见 [0.5.0.12 更新日志](engineering/maintenance/RELEASE-0.5.0.12.md)和 [0.5.0.11 历史记录](engineering/maintenance/RELEASE-0.5.0.11.md)。
 
-> High-performance multi-threaded download engine SDK — the core remains pure Kotlin/JVM with no Android dependency and is embeddable in any JVM application (including Android). An optional native CLI fast path adds instant startup and a Zig HTTP data plane.
+> High-performance multi-threaded download engine SDK — pure Kotlin/JVM core with zero Android or plugin dependencies, paired with a shared C++20 native core (`turbodl_engine.dll` / Android 4-ABI `libturbodl_engine.so`) and cross-compiled Zig launchers.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Website:** [jiayuxuan123.github.io/TurboDL](https://jiayuxuan123.github.io/TurboDL/) — documentation, plugin authoring guide, download page
+**Website:** [turbodl.yunl.us.ci](https://turbodl.yunl.us.ci/) — downloads, engineering manual, plugin authoring guide, changelog
 
 **Engineering plan:** [Industrial execution roadmap](engineering/industrial/ROADMAP.md) · [Execution board and 8 GiB network budget](engineering/industrial/EXECUTION_BOARD.md) · [Risk register](engineering/industrial/RISK_REGISTER.md) · [Network and competitor acceptance](engineering/industrial/NETWORK_ACCEPTANCE.md) · [First engine evidence pass](engineering/industrial/evidence/2026-11-04-engine-pass1.md) · [Model handoff](engineering/industrial/HANDOFF.md). These are planned acceptance requirements, not claims that all targets have already passed.
 
@@ -275,7 +275,7 @@ turbodl <url> -H "Cookie: k=v" -A "MyAgent/1.0" --insecure
 ```
 
 Notes:
-- Interrupted downloads resume automatically when re-running the same command (segments kept in `.turbodl-parts/` next to the output, cleaned up after merge). Batch tasks share one client, so `--max-total-connections` and `-l/--limit` apply to the whole batch; `--jobs` controls task concurrency.
+- Interrupted downloads resume automatically from persisted segment progress written directly at file offsets (no post-download merge step). Batch tasks share one client, so `--max-total-connections` and `-l/--limit` apply to the whole batch; `--jobs` controls task concurrency.
 - Exit codes: `0` success, `1` download failed, `2` usage error.
 - `--json` emits one JSON object per line; the final `completed` line contains the absolute file path and size.
 
@@ -304,7 +304,9 @@ Unit tests use an embedded HTTP(Range) server and cover: multi-threaded byte-lev
 ## Modules
 
 - `turbodl-core`: the download engine SDK (the published library, usable standalone, no plugin-framework dependency).
-- `turbodl-cli`: command-line example demonstrating SDK usage.
+- `turbodl-native`: JVM/Android bridge bindings for the shared C++20 native core (`turbodl_engine`).
+- `native/engine` + `native/launcher`: shared C++20 download engine (Windows x64 DLL & Android 4-ABI `.so`, shared with YunGet 2.8.3) and cross-compiled Zig launchers (Windows, Linux, macOS).
+- `turbodl-cli`: standalone command-line tool (`fatJar`) with batch mode and NDJSON event output.
 - `turbo-plugin-runtime`: **optional** plugin runtime kernel (lifecycle / disposer / event bus / service registry / extension points / version handshake / diagnostics). core does not depend on it; when not included, core works as usual.
 - `turbo-plugin-bootstrap`: **optional** bootstrap module for one-click wiring of base plugins (Kotlin loader + HTTP backend); not a mandatory dependency.
 - `turbo-plugin-hls`: **optional** HLS VOD protocol adapter plugin — resolves master/media M3U8 playlists, downloads segments concurrently (with per-segment retry), decrypts AES-128, honors EXT-X-BYTERANGE, and returns ordered parts for the engine to merge. Registers itself as a routed `DownloadBackend`; unsupported constructs (live streams, DRM/SAMPLE-AES, fMP4 EXT-X-MAP, discontinuities) fail explicitly instead of producing corrupt output. It also declares the `hls` protocol (manifest `protocols` + a load-time `ProtocolClaim`; the declaration grants no permission and routes nothing — `.m3u8` stays the `DownloadBackend` predicate's job).
