@@ -98,13 +98,15 @@ def _read_test_counts() -> dict[str, int]:
 
 
 def _read_native_test_count() -> int:
-    """Count Python-driven native engine regression tests in native/engine/tests/test_engine.py."""
-    test_file = ROOT / "native" / "engine" / "tests" / "test_engine.py"
+    """Count Python-driven native engine regression tests across native/engine/tests/test_*.py."""
+    test_dir = ROOT / "native" / "engine" / "tests"
     try:
-        text = test_file.read_text(encoding="utf-8")
-        count = len(re.findall(r"^\s+def\s+test_", text, re.M))
-        if count:
-            return count
+        total = sum(
+            len(re.findall(r"^\s+def\s+test_", path.read_text(encoding="utf-8"), re.M))
+            for path in test_dir.glob("test_*.py")
+        )
+        if total:
+            return total
     except OSError:
         pass
     return 111
