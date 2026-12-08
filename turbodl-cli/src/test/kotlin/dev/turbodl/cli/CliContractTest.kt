@@ -100,7 +100,7 @@ class CliContractTest {
 
         val version = runCli("--version")
         assertEquals(0, version.exitCode, version.stderr)
-        assertTrue(Regex("^turbodl \\d+\\.\\d+\\.\\d+\\.\\d+\\s*$").matches(version.stdout))
+        assertTrue(Regex("^turbodl \\d+\\.\\d+\\.\\d+(?:\\.\\d+)?\\s*$").matches(version.stdout))
     }
 
     @Test

@@ -1,6 +1,6 @@
 # TurboDL
 
-当前维护版本 **0.5.0.12**。本版改进了断点续传、服务器数据异常时的重试，以及命令行批量下载。云取 2.8.3 的 Windows 和 Android 也使用这一版引擎。详见 [0.5.0.12 更新日志](engineering/maintenance/RELEASE-0.5.0.12.md)和 [0.5.0.11 历史记录](engineering/maintenance/RELEASE-0.5.0.11.md)。
+当前维护版本 **0.6.0**。本版将共享 C++20 原生内核升级为双通道异步 I/O 架构，内置自适应 BDP 爬坡并发与原生损坏/中断文件就地修复（`tdl-vnext repair`），并修复本地代理路由拦截问题（实测真实公网大文件提速 2.6×）。云取 2.8.8 的 Windows 和 Android 共用同一版逐字节一致内核。详见 [0.6.0 更新日志](engineering/maintenance/RELEASE-0.6.0.md) 和 [0.5.0.12 历史记录](engineering/maintenance/RELEASE-0.5.0.12.md)。
 
 > High-performance multi-threaded download engine SDK — pure Kotlin/JVM core with zero Android or plugin dependencies, paired with a shared C++20 native core (`turbodl_engine.dll` / Android 4-ABI `libturbodl_engine.so`) and cross-compiled Zig launchers.
 
@@ -117,7 +117,7 @@ Each fix is covered by a regression test (`RegressionFixesTest.kt`) plus two end
 ## Quick start
 
 在 Android 或 Kotlin/JVM 项目中接入 HTTP 下载，只需引入 `turbodl-core`。
-检出要使用的版本（例如 `v0.5.0.12`），用 JDK 17 或更新版本运行以下命令，把 SDK 安装到本机 Maven 仓库。Windows 下使用 `gradlew.bat`。
+检出要使用的版本（例如 `v0.6.0`），用 JDK 17 或更新版本运行以下命令，把 SDK 安装到本机 Maven 仓库。Windows 下使用 `gradlew.bat`。
 
 ```sh
 ./gradlew :turbodl-core:publishToMavenLocal
@@ -127,7 +127,7 @@ Each fix is covered by a regression test (`RegressionFixesTest.kt`) plus two end
 
 ```kotlin
 dependencies {
-    implementation("dev.turbodl:turbodl-core:0.5.0.12")
+    implementation("dev.turbodl:turbodl-core:0.6.0")
 }
 ```
 

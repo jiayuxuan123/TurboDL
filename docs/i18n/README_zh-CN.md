@@ -1,6 +1,6 @@
 # TurboDL
 
-当前维护版本 **0.5.0.12**。本版改进了断点续传、服务器数据异常时的重试，以及命令行批量下载。云取 2.8.3 的 Windows 和 Android 也使用这一版原生核心。详见 [0.5.0.12 更新日志](../../engineering/maintenance/RELEASE-0.5.0.12.md)。
+当前维护版本 **0.6.0**。本版将共享 C++20 原生内核升级为双通道异步 I/O 架构，内置自适应 BDP 爬坡并发与原生损坏/中断文件就地修复（`tdl-vnext repair`），并修复本地代理路由拦截问题（实测真实公网大文件提速 2.6×）。云取 2.8.8 的 Windows 和 Android 共用同一版原生核心。详见 [0.6.0 更新日志](../../engineering/maintenance/RELEASE-0.6.0.md)。
 
 > 高性能多线程下载引擎 SDK —— 核心为纯 Kotlin/JVM（无 Android 或插件框架依赖），同时提供共享 **C++20 原生内核**（Windows x64 与 Android 四架构）以及跨平台 Zig 启动器。
 
@@ -20,7 +20,7 @@ TurboDL 是一个从零编写的多线程下载内核。它只参考了业界成
 - **多源镜像优选与容错**：通过 `DownloadRequest.mirrors` 传入备用镜像，引擎自动测速路由、故障切换，并拦截大小不一致的源站；跨源重定向不泄露敏感请求头。
 - **失败归因与克制自适应**：每个分片独立记录失败原因，被其他分片打断的请求不消耗自身重试预算；仅在服务端 429/503 背压或稳定吞吐窗口证明冗余时才收敛并发。
 - **全局资源预算**：FIFO 原子任务槽与 `maxTotalConnections` 全局连接上限，防止多任务同时拉爆宿主与路由连接数；支持任务级不可变策略 `TaskTransferPolicy`。
-- **共享 C++20 原生核心与多平台 CLI**：除纯 JVM SDK 外，提供与云取 2.8.3 共用的 C++20 原生核心（HTTP/1.1/2/3、FTP/SFTP、HLS/DASH、BT/磁力）与跨平台 Zig 启动器。
+- **共享 C++20 原生核心与多平台 CLI**：除纯 JVM SDK 外，提供与云取 2.8.8 共用的 C++20 原生核心（HTTP/1.1/2/3、FTP/SFTP、HLS/DASH、BT/磁力、就地续传修复）与跨平台 Zig 启动器。
 
 ## 引擎能力与主要配置
 
@@ -40,11 +40,11 @@ TurboDL 是一个从零编写的多线程下载内核。它只参考了业界成
 
 ## 快速开始
 
-从 Release 下载 `TurboDL-v0.5.0.12-mavenLocal.zip` 解压到 `~/.m2/repository`（或在源码根目录执行 `./gradlew :turbodl-core:publishToMavenLocal`），然后在宿主项目中引入依赖：
+从 Release 下载 `TurboDL-v0.6.0-mavenLocal.zip` 解压到 `~/.m2/repository`（或在源码根目录执行 `./gradlew :turbodl-core:publishToMavenLocal`），然后在宿主项目中引入依赖：
 
 ```kotlin
 dependencies {
-    implementation("dev.turbodl:turbodl-core:0.5.0.12")
+    implementation("dev.turbodl:turbodl-core:0.6.0")
 }
 ```
 
@@ -75,7 +75,7 @@ client.shutdown()
 
 ## 命令行（原生启动器与独立 JVM JAR）
 
-从官网下载页获取多平台包 `TurboDL-v0.5.0.12-polyglot-local.zip` 或独立可执行包 `turbodl-cli-all.jar`（需要 Java 17+）：
+从官网下载页获取多平台包 `TurboDL-v0.6.0-polyglot-local.zip` 或独立可执行包 `turbodl-cli-all.jar`（需要 Java 17+）：
 
 ```bash
 # 多平台原生命令行

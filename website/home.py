@@ -168,7 +168,7 @@ def _metrics_strip(lang: str) -> str:
     items = [
         ("57×", "Positional write speedup" if en else "定位直写提速", "11 ms vs. 627 ms (16 MB / 512 temp files)" if en else "16&nbsp;MB 实测 11&nbsp;ms 对比 512 分片合并 627&nbsp;ms"),
         ("0 ms", "Post-download merge" if en else "落盘合并耗时", "Writes directly at file offsets; no 99% stall" if en else "直接按偏移写入目标文件，消除 99% 卡顿"),
-        ("C++20", "Shared native core" if en else "共享原生内核", "Windows x64 + 4 Android ABIs, synced with YunGet 2.8.3" if en else "Windows x64 与 Android 四架构共用，与云取 2.8.3 一致"),
+        ("C++20", "Shared native core" if en else "共享原生内核", "Windows x64 + 4 Android ABIs, synced with YunGet 2.8.8" if en else "Windows x64 与 Android 四架构共用，与云取 2.8.8 一致"),
         (str(F.TEST_COUNT), "Automated tests" if en else "自动化测试用例", f"{F.JVM_TEST_COUNT} JVM + {F.NATIVE_TEST_COUNT} native regression cases passing" if en else f"JVM {F.JVM_TEST_COUNT} 项 + 原生内核 {F.NATIVE_TEST_COUNT} 项回归测试全绿"),
     ]
     cards = "".join(
