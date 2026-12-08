@@ -22,7 +22,7 @@ enum td_state { TD_QUEUED=0, TD_PROBING=1, TD_TRANSFERRING=2, TD_PAUSING=3, TD_P
 enum td_command { TD_PAUSE=1, TD_RESUME=2, TD_CANCEL=3 };
 enum td_error { TD_ERROR_NONE=0, TD_ERROR_NETWORK=1, TD_ERROR_HTTP=2, TD_ERROR_STORAGE=3, TD_ERROR_INTEGRITY=4, TD_ERROR_SOURCE_CHANGED=5, TD_ERROR_IDENTITY_UNVERIFIABLE=6, TD_ERROR_RANGE=7, TD_ERROR_LOCKED=8, TD_ERROR_RATE_LIMITED=9, TD_ERROR_POLICY=10, TD_ERROR_TRUST=11, TD_ERROR_AUTH=12 };
 enum td_flags { TD_TEST_ALLOW_LOOPBACK=1u };
-enum td_transfer_flags { TD_TRANSFER_WHOLE_FILE=1u, TD_TRANSFER_RESTART_UNVERIFIABLE_CACHE=2u };
+enum td_transfer_flags { TD_TRANSFER_WHOLE_FILE=1u, TD_TRANSFER_RESTART_UNVERIFIABLE_CACHE=2u, TD_TRANSFER_SKIP_FINAL_HASH=4u, TD_TRANSFER_AUTO_CONCURRENCY=8u };
 enum td_network_flags { TD_NET_INSECURE_TLS=1u };
 enum td_event_kind { TD_EVENT_STATE=1, TD_EVENT_PROGRESS=2 };
 
@@ -240,6 +240,37 @@ TD_API int32_t td_task_query(td_engine*, td_task_id, td_snapshot* out);
 TD_API int32_t td_engine_poll(td_engine*, td_event* out, uint32_t capacity, uint32_t* count);
 /* Feature report is a static, immutable UTF-8 JSON string owned by the library. */
 TD_API const char* td_engine_capabilities(void);
+typedef struct td_repair_options {
+    uint32_t struct_size;
+    uint32_t abi_version;
+    const char* url;
+    const char* local_path;
+    const td_header* headers;
+    uint32_t header_count;
+    const char* proxy;
+    const char* ca_bundle;
+    uint32_t connect_timeout_ms;
+    uint32_t read_timeout_ms;
+    uint32_t flags;         /* TD_TEST_ALLOW_LOOPBACK */
+    uint32_t network_flags; /* TD_NET_INSECURE_TLS */
+} td_repair_options;
+typedef struct td_repair_result {
+    uint32_t struct_size;
+    uint32_t abi_version;
+    uint32_t error;
+    uint32_t http_status;
+    int64_t total_bytes;
+    uint64_t reused_bytes;
+    uint64_t repaired_bytes;
+    uint64_t stripped_zero_tail;
+    uint32_t already_complete;
+    uint32_t reserved;
+    char message[192];
+} td_repair_result;
+/* Verifies head/tail fingerprints of an existing partial file against remote,
+ * strips trailing zero-padded preallocation holes, and streams only missing
+ * bytes in-place via HTTP Range without requiring extra disk space. */
+TD_API int32_t td_repair_file(const td_repair_options* options, td_repair_result* out);
 /* Process-wide admissions, not a claim to measure OS sockets or total RSS. */
 TD_API int32_t td_engine_resources(td_resource_snapshot* out);
 TD_API int32_t td_task_http_metrics(td_engine*, td_task_id, td_http_metrics* out);

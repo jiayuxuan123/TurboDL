@@ -193,7 +193,10 @@ std::string sha256_file(const fs::path& path,const std::function<bool()>& cancel
     }catch(...){CloseHandle(file);throw;}
 #else
     FILE* file=open_target(path,true);if(!file)throw std::runtime_error("Cannot open file for verification");
-    try{Digest d;std::array<unsigned char,65536> buf{};size_t n;while((n=std::fread(buf.data(),1,buf.size(),file))>0){if(cancelled && cancelled())throw std::runtime_error("Verification cancelled");d.update(buf.data(),n);}if(std::ferror(file))throw std::runtime_error("File verification read failed");auto result=finish(d);std::fclose(file);return result;}catch(...){std::fclose(file);throw;}
+#if defined(POSIX_FADV_SEQUENTIAL)
+    (void)posix_fadvise(fileno(file),0,0,POSIX_FADV_SEQUENTIAL);
+#endif
+    try{Digest d;std::vector<unsigned char> buf(1024*1024);size_t n;while((n=std::fread(buf.data(),1,buf.size(),file))>0){if(cancelled && cancelled())throw std::runtime_error("Verification cancelled");d.update(buf.data(),n);}if(std::ferror(file))throw std::runtime_error("File verification read failed");auto result=finish(d);std::fclose(file);return result;}catch(...){std::fclose(file);throw;}
 #endif
 }
 FileLock::FileLock(const fs::path& path){
@@ -216,7 +219,7 @@ Journal::Journal(const fs::path& path){
     if(sqlite3_open_v2(utf8(path).c_str(),&db_,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_FULLMUTEX,nullptr)!=SQLITE_OK){if(db_)sqlite3_close(db_);db_=nullptr;throw std::runtime_error("Cannot open checkpoint database");}
     sqlite3_busy_timeout(db_,3000);
     try{Statement v(db_,"PRAGMA user_version");if(sqlite3_step(v.s)!=SQLITE_ROW || sqlite3_column_int(v.s,0)>1)throw std::runtime_error("Unsupported checkpoint version");}catch(...){sqlite3_close(db_);db_=nullptr;throw;}
-    const char* setup="PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;CREATE TABLE IF NOT EXISTS task_checkpoints(stable_key TEXT PRIMARY KEY,target TEXT NOT NULL,etag TEXT NOT NULL,expected_sha256 TEXT NOT NULL,source_origin TEXT NOT NULL,durable INTEGER NOT NULL CHECK(durable>=0),total INTEGER NOT NULL);CREATE TABLE IF NOT EXISTS block_digests(stable_key TEXT NOT NULL,offset INTEGER NOT NULL,length INTEGER NOT NULL,sha256 TEXT NOT NULL,PRIMARY KEY(stable_key,offset));PRAGMA user_version=1;";
+    const char* setup="PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-8192;CREATE TABLE IF NOT EXISTS task_checkpoints(stable_key TEXT PRIMARY KEY,target TEXT NOT NULL,etag TEXT NOT NULL,expected_sha256 TEXT NOT NULL,source_origin TEXT NOT NULL,durable INTEGER NOT NULL CHECK(durable>=0),total INTEGER NOT NULL);CREATE TABLE IF NOT EXISTS block_digests(stable_key TEXT NOT NULL,offset INTEGER NOT NULL,length INTEGER NOT NULL,sha256 TEXT NOT NULL,PRIMARY KEY(stable_key,offset));PRAGMA user_version=1;";
     if(sqlite3_exec(db_,setup,nullptr,nullptr,nullptr)!=SQLITE_OK){sqlite3_close(db_);db_=nullptr;throw std::runtime_error("Checkpoint initialization failed");}
 }
 Journal::~Journal(){if(db_)sqlite3_close(db_);}

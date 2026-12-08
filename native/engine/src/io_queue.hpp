@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -7,31 +8,103 @@
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
+#include <vector>
 
 namespace td {
-// One disk worker per engine; connections never own disk or hashing threads.
-// Payload bytes stay in the request's admitted buffer until its job completes.
+// Dual-lane asynchronous I/O engine:
+// 1. Serialized metadata lane (submit): SQLite WAL checkpoints, target prepare,
+//    sequential stream hashing, and final verification stay strictly ordered.
+// 2. Concurrent payload write pool (submit_write): disjoint-offset positional
+//    pwrite64/OVERLAPPED WriteFile + xxHash64 run in parallel across workers so
+//    periodic metadata commits never stall active network receive buffers.
 class IoQueue {
 public:
-    explicit IoQueue(std::function<void()> notify={}):notify_(std::move(notify)),worker_([this]{run();}){}
+    explicit IoQueue(std::function<void()> notify={},size_t write_threads=0)
+        :notify_(std::move(notify)){
+        if(write_threads==0){
+            const auto hw=std::thread::hardware_concurrency();
+            write_threads=std::clamp<size_t>(hw?hw/2:2,2,4);
+        }
+        meta_worker_=std::thread([this]{run_meta();});
+        write_workers_.reserve(write_threads);
+        for(size_t i=0;i<write_threads;++i){
+            write_workers_.emplace_back([this]{run_write();});
+        }
+    }
     ~IoQueue(){close();}
-    void close(){ {std::lock_guard lock(mutex_);closing_=true;}ready_.notify_one();if(worker_.joinable())worker_.join();}
+    void close(){
+        {std::lock_guard lock(meta_mutex_);meta_closing_=true;}
+        meta_ready_.notify_all();
+        if(meta_worker_.joinable())meta_worker_.join();
+
+        {std::lock_guard lock(write_mutex_);write_closing_=true;}
+        write_ready_.notify_all();
+        for(auto& w:write_workers_)if(w.joinable())w.join();
+        write_workers_.clear();
+    }
     template<class F>auto submit(F&& f)->std::future<std::invoke_result_t<F>> {
         using Result=std::invoke_result_t<F>;
         auto task=std::make_shared<std::packaged_task<Result()>>(std::forward<F>(f));
         auto future=task->get_future();
-        {std::lock_guard lock(mutex_);if(closing_ || jobs_.size()>=8192)throw std::runtime_error("Disk queue capacity exceeded");jobs_.emplace_back([this,task]{(*task)();if(notify_)notify_();});}
-        ready_.notify_one();return future;
+        {
+            std::lock_guard lock(meta_mutex_);
+            if(meta_closing_ || meta_jobs_.size()>=8192)throw std::runtime_error("Disk queue capacity exceeded");
+            meta_jobs_.emplace_back([this,task]{(*task)();if(notify_)notify_();});
+        }
+        meta_ready_.notify_one();
+        return future;
+    }
+    template<class F>auto submit_write(F&& f)->std::future<std::invoke_result_t<F>> {
+        using Result=std::invoke_result_t<F>;
+        auto task=std::make_shared<std::packaged_task<Result()>>(std::forward<F>(f));
+        auto future=task->get_future();
+        {
+            std::lock_guard lock(write_mutex_);
+            if(write_closing_ || write_jobs_.size()>=8192)throw std::runtime_error("Write pool capacity exceeded");
+            write_jobs_.emplace_back([this,task]{(*task)();if(notify_)notify_();});
+        }
+        write_ready_.notify_one();
+        return future;
     }
 private:
-    void run(){
-        while(true){std::function<void()> job;{std::unique_lock lock(mutex_);ready_.wait(lock,[this]{return closing_ || !jobs_.empty();});if(jobs_.empty() && closing_)return;job=std::move(jobs_.front());jobs_.pop_front();}job();}
+    void run_meta(){
+        while(true){
+            std::function<void()> job;
+            {
+                std::unique_lock lock(meta_mutex_);
+                meta_ready_.wait(lock,[this]{return meta_closing_ || !meta_jobs_.empty();});
+                if(meta_jobs_.empty() && meta_closing_)return;
+                job=std::move(meta_jobs_.front());
+                meta_jobs_.pop_front();
+            }
+            job();
+        }
     }
-    std::mutex mutex_;
-    std::condition_variable ready_;
-    std::deque<std::function<void()>> jobs_;
-    bool closing_=false;
+    void run_write(){
+        while(true){
+            std::function<void()> job;
+            {
+                std::unique_lock lock(write_mutex_);
+                write_ready_.wait(lock,[this]{return write_closing_ || !write_jobs_.empty();});
+                if(write_jobs_.empty() && write_closing_)return;
+                job=std::move(write_jobs_.front());
+                write_jobs_.pop_front();
+            }
+            job();
+        }
+    }
     std::function<void()> notify_;
-    std::thread worker_;
+
+    std::mutex meta_mutex_;
+    std::condition_variable meta_ready_;
+    std::deque<std::function<void()>> meta_jobs_;
+    bool meta_closing_=false;
+    std::thread meta_worker_;
+
+    std::mutex write_mutex_;
+    std::condition_variable write_ready_;
+    std::deque<std::function<void()>> write_jobs_;
+    bool write_closing_=false;
+    std::vector<std::thread> write_workers_;
 };
 }

@@ -31,6 +31,7 @@ std::string report() {
     out+=",\"parallel_ranges\":true,\"sqlite_checkpoints\":true,\"disjoint_extent_recovery\":true";
     out+=",\"buffer_admission\":true,\"shared_request_admission\":true";
     out+=",\"dynamic_work_units\":true,\"tail_hedging\":true,\"aimd_recovery\":true,\"insecure_tls\":true";
+    out+=",\"adaptive_concurrency\":true,\"async_write_pool\":true,\"proxy_aware_policy\":true,\"fast_verify\":true,\"partial_file_repair\":true";
 #ifdef TD_WITH_BITTORRENT
     out+=",\"bittorrent\":true,\"magnet\":true";
 #else

@@ -28,11 +28,16 @@ class NativeTransferClient(
         val dohUrl: String = "",
         val httpVersion: Int = 0,
         val insecureTls: Boolean = false,
+        val skipFinalHash: Boolean = false,
+        val autoConcurrency: Boolean = false,
     ) {
         internal fun encoded() = arrayOf(username,password,proxy,caBundle,sshKnownHosts,sshPublicKey,sshPrivateKey,dohUrl)
             .map(String::encodeToByteArray).toTypedArray()
-        internal fun encodedHttpVersion(): Int = (httpVersion and 0xFF) or (if (insecureTls) 0x100 else 0)
-        override fun toString() = "Network(httpVersion=$httpVersion, insecureTls=$insecureTls, credentials=<redacted>)"
+        internal fun encodedHttpVersion(): Int = (httpVersion and 0xFF) or
+            (if (insecureTls) 0x100 else 0) or
+            (if (skipFinalHash) 0x200 else 0) or
+            (if (autoConcurrency) 0x400 else 0)
+        override fun toString() = "Network(httpVersion=$httpVersion, insecureTls=$insecureTls, skipFinalHash=$skipFinalHash, autoConcurrency=$autoConcurrency, credentials=<redacted>)"
     }
 
     data class Policy(
