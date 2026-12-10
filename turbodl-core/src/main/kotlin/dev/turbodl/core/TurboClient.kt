@@ -700,13 +700,18 @@ class TurboClient(config: TurboConfig = TurboConfig()) {
                 }
                 val total = totalRef.get()
                 val speed = speedRec.sample(absoluteBytes)
-                val eta = if (speed != null && speed > 0 && total > 0) (total - absoluteBytes) * 1000 / speed else -1L
                 updateProgress(id) {
+                    val effectiveSpeed = speed ?: it.speedBytesPerSec
+                    val eta = if (effectiveSpeed > 0 && total > 0) {
+                        ((total - absoluteBytes).coerceAtLeast(0L) * 1000L) / effectiveSpeed
+                    } else {
+                        -1L
+                    }
                     it.copy(
                         state = TaskState.DOWNLOADING,
                         downloadedBytes = absoluteBytes,
                         totalBytes = total,
-                        speedBytesPerSec = speed ?: it.speedBytesPerSec,
+                        speedBytesPerSec = effectiveSpeed,
                         activeConnections = activeConnections,
                         etaMillis = eta,
                     )
