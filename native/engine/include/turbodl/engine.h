@@ -190,6 +190,16 @@ typedef struct td_resource_snapshot {
     uint64_t external_transfers;
     uint64_t queued_tasks;
 } td_resource_snapshot;
+/* Identity evidence, not verification success. An expected SHA-256 is
+ * checked before TD_COMPLETED. A validator alone is not a content hash. */
+enum td_identity { TD_UNVERIFIED=0, TD_VALIDATOR=1, TD_EXPECTED_SHA256=2 };
+typedef struct td_transfer_stats {
+    uint32_t struct_size, abi_version;
+    uint64_t reused_bytes, invalidated_bytes, tail_handoffs, range_bytes;
+    uint32_t concurrency_target, identity;
+} td_transfer_stats;
+TD_API int32_t td_task_transfer_stats(td_engine*, td_task_id, td_transfer_stats* out);
+
 typedef struct td_http_metrics {
     uint32_t struct_size;
     uint32_t abi_version;
@@ -237,6 +247,9 @@ TD_API int32_t td_media_submit(td_engine*, const td_media_options*, td_task_id* 
 TD_API int32_t td_media_finish(td_engine*, td_task_id);
 TD_API int32_t td_media_query(td_engine*, td_task_id, td_media_details* out);
 TD_API int32_t td_task_query(td_engine*, td_task_id, td_snapshot* out);
+/* Wait for and consume events. A timeout returns TD_OK with count zero.
+ * Join all callers before destroying the engine, as with td_engine_poll. */
+TD_API int32_t td_engine_wait(td_engine*, td_event* out, uint32_t capacity, uint32_t* count, uint32_t timeout_ms);
 TD_API int32_t td_engine_poll(td_engine*, td_event* out, uint32_t capacity, uint32_t* count);
 /* Feature report is a static, immutable UTF-8 JSON string owned by the library. */
 TD_API const char* td_engine_capabilities(void);

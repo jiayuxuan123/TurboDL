@@ -56,6 +56,7 @@ def load():
     lib.td_task_control.argtypes=[C.c_void_p,C.c_uint64,C.c_uint32]
     lib.td_task_forget.argtypes=[C.c_void_p,C.c_uint64]
     lib.td_task_replace_source.argtypes=[C.c_void_p,C.c_uint64,C.POINTER(SourceOptions)]
+    lib.td_engine_wait.argtypes=[C.c_void_p,C.POINTER(Event),C.c_uint32,C.POINTER(C.c_uint32),C.c_uint32]
     lib.td_engine_poll.argtypes=[C.c_void_p,C.POINTER(Event),C.c_uint32,C.POINTER(C.c_uint32)]
     lib.td_engine_capabilities.restype=C.c_char_p
     lib.td_engine_resources.argtypes=[C.POINTER(Resources)]
@@ -320,6 +321,20 @@ class EngineCase(unittest.TestCase):
         self.fail(f'task did not settle: state={s.state} error={s.error} message={s.message!r}')
 
 class NativeEngineTests(EngineCase):
+    def test_event_wait_times_out_then_drains_terminal_event(self):
+        e=self.engine()
+        events=(Event*16)()
+        count=C.c_uint32(99)
+        self.assertEqual(0,self.lib.td_engine_wait(e,events,16,C.byref(count),5))
+        self.assertEqual(0,count.value)
+        task=self.submit(e)
+        deadline=time.monotonic()+8
+        while time.monotonic()<deadline:
+            self.assertEqual(0,self.lib.td_engine_wait(e,events,16,C.byref(count),250))
+            if any(events[i].snapshot.task_id==task and events[i].snapshot.state==COMPLETED for i in range(count.value)):
+                return
+        self.fail("terminal notification missing")
+
     def test_long_native_output_and_checkpoint_paths_remain_usable(self):
         original_path=self.path
         self.path=self.path/('cache-'+('a'*76))/('records-'+('b'*76))/('task-'+('c'*76))
@@ -742,6 +757,35 @@ class NativeEngineTests(EngineCase):
         self.assertEqual(COMPLETED,done.state,done.message)
         self.assertEqual(len(DATA)-paused.durable_bytes,done.wire_bytes)
         self.assertEqual(DATA,(self.path/'task.bin').read_bytes())
+
+    def test_digest_protected_resume_only_refetches_bad_block(self):
+        e=self.engine();t=self.submit(e)
+        self.until(e,t,lambda s:s.state==COMPLETED)
+        self.assertEqual(0,self.lib.td_engine_destroy(e));self.engines.remove(e)
+        with closing(sqlite3.connect(self.path/'journal'/'checkpoints.sqlite3')) as db:
+            blocks=db.execute('SELECT offset,length FROM block_digests ORDER BY offset').fetchall()
+        self.assertGreaterEqual(len(blocks),3)
+        offset,length=blocks[1]
+        with (self.path/'task.bin').open('r+b') as stream:
+            stream.seek(offset+3)
+            stream.write(b'corrupt')
+        e=self.engine();t=self.submit(e)
+        done=self.until(e,t,lambda s:s.state in (COMPLETED,FAILED))
+        self.assertEqual(COMPLETED,done.state,done.message)
+        self.assertEqual(length,done.wire_bytes)
+        self.assertEqual(len(DATA),done.durable_bytes)
+        self.assertEqual(DATA,(self.path/'task.bin').read_bytes())
+        class Stats(C.Structure):
+            _fields_=[('size',C.c_uint32),('abi',C.c_uint32),('reused',C.c_uint64),
+                      ('invalidated',C.c_uint64),('tails',C.c_uint64),('span',C.c_uint64),
+                      ('target',C.c_uint32),('identity',C.c_uint32)]
+        stats=Stats(C.sizeof(Stats),ABI)
+        self.assertEqual(0,self.lib.td_task_transfer_stats(e,C.c_uint64(t),C.byref(stats)))
+        self.assertEqual((len(DATA)-length,length,2),(stats.reused,stats.invalidated,stats.identity))
+        self.assertEqual(0,self.lib.td_engine_destroy(e));self.engines.remove(e)
+        e=self.engine();t=self.submit(e)
+        reopened=self.until(e,t,lambda s:s.state in (COMPLETED,FAILED))
+        self.assertEqual((COMPLETED,0),(reopened.state,reopened.wire_bytes))
 
     def test_completed_checkpoint_reopens_without_network_transfer(self):
         e=self.engine();t=self.submit(e)

@@ -146,7 +146,14 @@ void report(td_engine* engine, const td_snapshot& s, uint64_t elapsed){
     metrics.struct_size = sizeof(metrics);
     metrics.abi_version = TD_ABI_VERSION;
     td_task_http_metrics(engine, s.task_id, &metrics);
-    std::cout<<"{\"task_id\":"<<s.task_id<<",\"generation\":"<<s.generation<<",\"state\":"<<s.state<<",\"error_code\":"<<s.error<<",\"http_status\":"<<s.http_status<<",\"downloaded_bytes\":"<<s.downloaded_bytes<<",\"durable_bytes\":"<<s.durable_bytes<<",\"wire_bytes\":"<<s.wire_bytes<<",\"total_bytes\":"<<s.total_bytes<<",\"requests\":"<<s.request_count<<",\"active_requests\":"<<s.active_requests<<",\"peak_active_requests\":"<<s.peak_active_requests<<",\"negotiated_http_versions\":"<<metrics.negotiated_versions<<",\"peak_connections\":"<<metrics.peak_connections<<",\"elapsed_ms\":"<<elapsed<<",\"sha256\":"<<quote(s.sha256)<<",\"message\":"<<quote(s.message)<<"}\n"<<std::flush;
+    td_transfer_stats stats{};stats.struct_size=sizeof(stats);stats.abi_version=TD_ABI_VERSION;
+    const bool transfer=td_task_transfer_stats(engine,s.task_id,&stats)==TD_OK;
+    const char* identity=!transfer?"n/a":stats.identity==TD_EXPECTED_SHA256?"expected_sha256":
+                         stats.identity==TD_VALIDATOR?"validator":"unverified";
+    std::cout<<"{\"task_id\":"<<s.task_id<<",\"generation\":"<<s.generation<<",\"state\":"<<s.state<<",\"error_code\":"<<s.error<<",\"http_status\":"<<s.http_status<<",\"downloaded_bytes\":"<<s.downloaded_bytes<<",\"durable_bytes\":"<<s.durable_bytes<<",\"wire_bytes\":"<<s.wire_bytes<<",\"total_bytes\":"<<s.total_bytes<<",\"requests\":"<<s.request_count<<",\"active_requests\":"<<s.active_requests<<",\"peak_active_requests\":"<<s.peak_active_requests<<",\"negotiated_http_versions\":"<<metrics.negotiated_versions<<",\"peak_connections\":"<<metrics.peak_connections<<",\"identity\":"<<quote(identity)
+        <<",\"reused_bytes\":"<<stats.reused_bytes<<",\"invalidated_bytes\":"<<stats.invalidated_bytes
+        <<",\"tail_handoffs\":"<<stats.tail_handoffs<<",\"range_bytes\":"<<stats.range_bytes
+        <<",\"concurrency_target\":"<<stats.concurrency_target<<",\"elapsed_ms\":"<<elapsed<<",\"sha256\":"<<quote(s.sha256)<<",\"message\":"<<quote(s.message)<<"}\n"<<std::flush;
 }
 }
 int main(int argc,char** argv){
@@ -362,11 +369,12 @@ int main(int argc,char** argv){
             }else if(is_done && use_tty){
                 render_tty_progress(engine,s,elapsed,inst_bps,true);
             }
-            td_event events[32];uint32_t count=0;td_engine_poll(engine,events,32,&count);
             if(s.state==TD_COMPLETED){result=0;break;}if(s.state==TD_FAILED || s.state==TD_CANCELLED)break;
             if(!stopping && (interrupted || elapsed>deadline_seconds*1000)){td_task_control(engine,id,TD_PAUSE);stopping=true;}
             if(stopping && s.state==TD_PAUSED){if(use_tty)render_tty_progress(engine,s,elapsed,inst_bps,true);result=interrupted?130:124;break;}
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            td_event events[32];uint32_t count=0;
+            if(td_engine_wait(engine,events,32,&count,50)!=TD_OK)
+                throw std::runtime_error("native event wait failed");
         }
         td_engine_destroy(engine);return result;
     }catch(const std::invalid_argument& e){if(engine)td_engine_destroy(engine);std::cerr<<e.what()<<"\n";return 2;}

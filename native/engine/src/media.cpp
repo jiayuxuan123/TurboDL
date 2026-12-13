@@ -30,7 +30,7 @@ struct Unit {
     std::optional<size_t> key;
     std::array<uint8_t,16> iv{};
     uint64_t child=0,network_size=0,downloaded=0,durable=0;
-    bool is_key=false,ready=false,raw_done=false,checked=false;
+    bool is_key=false,ready=false,raw_done=false;
 };
 struct Track {std::string name;std::vector<size_t> pieces;std::map<std::string,std::string> seen;double duration=0;uint64_t last_sequence=0;bool has_sequence=false,allow_resume_gap=false;};
 struct Node {
@@ -298,9 +298,15 @@ private:
         }
         return false;
     }
+    // Manifests append units. Avoid rescanning the entire recording on
+    // every reactor wakeup. A busy submit must keep its place in the queue.
+    size_t checked_units_=0, next_unit_=0;
     bool validate_units(){
         std::vector<std::pair<size_t,StoredMediaUnit>> checks;
-        for(size_t i=0;i<units_.size();++i)if(!units_[i].checked){units_[i].checked=true;if(auto value=stored_.find(units_[i].id);value!=stored_.end())checks.emplace_back(i,value->second);}
+        while(checked_units_<units_.size()){
+            auto i=checked_units_++;
+            if(auto value=stored_.find(units_[i].id);value!=stored_.end())checks.emplace_back(i,value->second);
+        }
         if(checks.empty())return false;
         auto paths=std::vector<fs::path>{};for(auto& [i,value]:checks){(void)value;paths.push_back(units_[i].plain);}auto* stop=&stop_;
         schedule([checks=std::move(checks),paths=std::move(paths),stop]{std::vector<std::pair<size_t,StoredMediaUnit>> valid;for(size_t n=0;n<checks.size();++n){if(stop->load())throw MediaCancelled();auto& value=checks[n].second;if(fs::is_regular_file(paths[n]) && target_size(paths[n])==value.size && sha256_file(paths[n],[&]{return stop->load();})==value.sha256)valid.push_back(checks[n]);}return valid;},[this](auto valid){for(const auto& [i,value]:valid){units_[i].ready=true;units_[i].network_size=value.network_size;}});
@@ -325,8 +331,11 @@ private:
         return false;
     }
     void start_units(){
+        if(next_unit_==checked_units_)return;
         size_t active=children().size();
-        for(auto& u:units_)if(active<options_.parallel && u.checked && !u.ready && !u.raw_done && !u.child){
+        for(;active<options_.parallel && next_unit_<checked_units_;++next_unit_){
+            auto& u=units_[next_unit_];
+            if(u.ready)continue;
             u.child=host_.submit({u.url,u.fetch_key,u.raw,u.range,u.is_key?16:options_.maximum_segment_bytes,u.is_key?16:-1});++active;
         }
     }

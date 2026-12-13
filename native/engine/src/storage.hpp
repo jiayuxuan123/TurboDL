@@ -62,9 +62,11 @@ public:
     explicit Journal(const fs::path& path);
     ~Journal();
     std::optional<Saved> load(const std::string& key);
-    void save(const std::string& key,const Saved& record,const std::vector<BlockDigest>& blocks={});
+    void save(const std::string& key,const Saved& record,const std::vector<BlockDigest>& blocks={},
+              const std::vector<uint64_t>& discard={});
     std::optional<Coverage> verified_coverage(const std::string& key,const fs::path& path,
-        uint64_t durable,int64_t total,const std::function<bool()>& cancelled);
+        uint64_t durable,int64_t total,const std::function<bool()>& cancelled,
+        std::vector<uint64_t>* damaged=nullptr);
     void erase(const std::string& key);
 private:
     sqlite3* db_=nullptr;

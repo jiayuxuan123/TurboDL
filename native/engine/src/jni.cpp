@@ -216,6 +216,20 @@ JNIEXPORT jlong JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nSubmitTorren
 JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nConnectPeer(JNIEnv* env,jclass,jlong id,jlong task,jbyteArray host,jint port){
     try{auto value=instance(id);auto address=bytes(env,host);if(port<1 || port>65535)throw std::invalid_argument("Invalid peer port");checked(td_torrent_connect_peer(value->engine,static_cast<td_task_id>(task),address.c_str(),static_cast<uint16_t>(port)));}catch(const std::exception& e){error(env,e.what());}catch(...){error(env,"Peer connection failed");}
 }
+JNIEXPORT jlongArray JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nTransferStats(JNIEnv* env,jclass,jlong id,jlong task){
+    try{
+        auto value=instance(id);
+        td_transfer_stats stats{};
+        stats.struct_size=sizeof(stats);stats.abi_version=TD_ABI_VERSION;
+        checked(td_task_transfer_stats(value->engine,static_cast<td_task_id>(task),&stats));
+        jlong data[]={static_cast<jlong>(stats.reused_bytes),static_cast<jlong>(stats.invalidated_bytes),
+                      static_cast<jlong>(stats.tail_handoffs),static_cast<jlong>(stats.range_bytes),
+                      stats.concurrency_target,stats.identity};
+        auto result=env->NewLongArray(6);
+        if(result)env->SetLongArrayRegion(result,0,6,data);
+        return result;
+    }catch(const std::exception& e){error(env,e.what());return nullptr;}catch(...){error(env,"Transfer stats query failed");return nullptr;}
+}
 JNIEXPORT jlongArray JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nHttpMetrics(JNIEnv* env,jclass,jlong id,jlong task){
     try{
         auto value=instance(id);td_http_metrics m{};m.struct_size=sizeof(m);m.abi_version=TD_ABI_VERSION;

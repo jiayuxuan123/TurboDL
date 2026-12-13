@@ -60,6 +60,7 @@ public final class NativeBridge {
         byte[] destinationDirectory, byte[] stableKey, int peerLimit, int seedSeconds,
         int[] selectedFiles, long downloadBytesPerSecond, long uploadBytesPerSecond);
     public static native void nConnectPeer(long handle, long task, byte[] address, int port);
+    public static native long[] nTransferStats(long handle, long task);
     public static native long[] nHttpMetrics(long handle, long task);
     public static native long nSubmitMetalink(long handle, byte[] document, byte[] baseUrl,
         byte[] fileName, byte[] destination, byte[] stableKey, int connections,

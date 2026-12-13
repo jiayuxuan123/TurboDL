@@ -13,10 +13,11 @@
 namespace td {
 // Dual-lane asynchronous I/O engine:
 // 1. Serialized metadata lane (submit): SQLite WAL checkpoints, target prepare,
-//    sequential stream hashing, and final verification stay strictly ordered.
+//    and sequential stream hashing stay strictly ordered.
 // 2. Concurrent payload write pool (submit_write): disjoint-offset positional
 //    pwrite64/OVERLAPPED WriteFile + xxHash64 run in parallel across workers so
 //    periodic metadata commits never stall active network receive buffers.
+//    Final verification runs here after all writes for its task finish.
 class IoQueue {
 public:
     explicit IoQueue(std::function<void()> notify={},size_t write_threads=0)

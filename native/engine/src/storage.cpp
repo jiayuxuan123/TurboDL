@@ -228,11 +228,21 @@ std::optional<Saved> Journal::load(const std::string& key){
     auto text=[&](int n){const auto* p=sqlite3_column_text(q.s,n);return p?std::string(reinterpret_cast<const char*>(p)):std::string{};};
     Saved v;v.target=text(0);v.etag=text(1);v.expected=text(2);v.source_origin=text(3);v.durable=static_cast<uint64_t>(sqlite3_column_int64(q.s,4));v.total=sqlite3_column_int64(q.s,5);return v;
 }
-void Journal::save(const std::string& key,const Saved& r,const std::vector<BlockDigest>& blocks){
+void Journal::save(const std::string& key,const Saved& r,const std::vector<BlockDigest>& blocks,const std::vector<uint64_t>& discard){
     if(sqlite3_exec(db_,"BEGIN IMMEDIATE",nullptr,nullptr,nullptr)!=SQLITE_OK)throw std::runtime_error("Checkpoint transaction failed");
     try{
     Statement q(db_,"INSERT INTO task_checkpoints(stable_key,target,etag,expected_sha256,source_origin,durable,total) VALUES(?,?,?,?,?,?,?) ON CONFLICT(stable_key) DO UPDATE SET target=excluded.target,etag=excluded.etag,expected_sha256=excluded.expected_sha256,source_origin=excluded.source_origin,durable=excluded.durable,total=excluded.total");
     q.text(1,key);q.text(2,r.target);q.text(3,r.etag);q.text(4,r.expected);q.text(5,r.source_origin);sqlite3_bind_int64(q.s,6,static_cast<sqlite3_int64>(r.durable));sqlite3_bind_int64(q.s,7,r.total);if(sqlite3_step(q.s)!=SQLITE_DONE)throw std::runtime_error("Checkpoint commit failed");
+    // Publish holes and the reduced byte count in the same transaction.
+    if(!discard.empty()){
+        Statement drop(db_,"DELETE FROM block_digests WHERE stable_key=? AND offset=?");
+        drop.text(1,key);
+        for(auto offset:discard){
+            if(sqlite3_bind_int64(drop.s,2,static_cast<sqlite3_int64>(offset))!=SQLITE_OK ||
+               sqlite3_step(drop.s)!=SQLITE_DONE || sqlite3_changes(db_)!=1 || sqlite3_reset(drop.s)!=SQLITE_OK)
+                throw std::runtime_error("Cannot invalidate damaged checkpoint block");
+        }
+    }
     if(!blocks.empty()){
         Statement insert(db_,"INSERT INTO block_digests(stable_key,offset,length,sha256) VALUES(?,?,?,?) ON CONFLICT(stable_key,offset) DO UPDATE SET length=excluded.length,sha256=excluded.sha256");
         insert.text(1,key);
@@ -257,7 +267,7 @@ void Journal::erase(const std::string& key){
     }catch(...){sqlite3_exec(db_,"ROLLBACK",nullptr,nullptr,nullptr);throw;}
 }
 std::optional<Coverage> Journal::verified_coverage(const std::string& key,const fs::path& path,
-    uint64_t durable,int64_t total,const std::function<bool()>& cancelled){
+    uint64_t durable,int64_t total,const std::function<bool()>& cancelled,std::vector<uint64_t>* damaged){
     Statement q(db_,"SELECT offset,length,sha256 FROM block_digests WHERE stable_key=? ORDER BY offset");
     q.text(1,key);
     int rc=sqlite3_step(q.s);
@@ -293,7 +303,12 @@ std::optional<Coverage> Journal::verified_coverage(const std::string& key,const 
         std::string_view value(buffer.data(),length);
         const bool matches=expected.size()==16?block_digest(value)==expected:
             expected.size()==64 && sha256(value)==expected;
-        if(!matches)return std::nullopt;
+        if(!matches){
+            if(!damaged || (expected.size()!=16 && expected.size()!=64))return std::nullopt;
+            coverage.add(begin,offset);
+            damaged->push_back(offset);
+            begin=offset+length;
+        }
         end=offset+length;
         sum+=length;
     }while((rc=sqlite3_step(q.s))==SQLITE_ROW);
