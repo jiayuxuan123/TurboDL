@@ -15,6 +15,14 @@ int main(){
     CHECK(range_span(total,2*mib,8,100*mib,0.1,1)==2*mib);
     CHECK(range_span(total,100,512,1,0.01)==65536);
     auto now=std::chrono::steady_clock::now();
+    td::SourceEstimate path;
+    path.observe(8000000,.12,now);
+    path.observe(100000,.15,now+1s);
+    CHECK(path.bytes_per_second==8000000);
+    path.observe(110000,.16,now+2s);
+    CHECK(path.bytes_per_second==110000);
+    path.observe(4000000,.03,now+30s);
+    CHECK(path.bytes_per_second==4000000 && path.startup_seconds==.03);
     td::AdaptiveSlots slots;
     CHECK(slots.update(now,3,0,1,0)==3);
     slots={};

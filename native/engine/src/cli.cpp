@@ -62,6 +62,7 @@ struct Source {
 void help() {
     std::cout
         << "tdl-vnext URL [-o FILE] [OPTIONS]\n"
+        << "tdl-vnext --ed2k LINK HTTP_URL -o FILE [OPTIONS]\n"
         << "tdl-vnext repair URL -o EXISTING_PARTIAL_FILE [--proxy URL] [--header 'K: V'] [--insecure]\n"
         << "tdl-vnext --hls URL | --dash URL -o FILE [OPTIONS]\n"
         << "tdl-vnext --torrent FILE_OR_MAGNET -o DIRECTORY [OPTIONS]\n"
@@ -174,6 +175,7 @@ int main(int argc,char** argv){
     td_engine* engine=nullptr;
     try{
         Source source;
+        std::string ed2k;
         std::vector<Source> mirrors;
         std::string output,key="cli-task",hash,journal,metalink,base,file_name;
         std::string username,password,proxy,ca,known_hosts,public_key,private_key,doh;
@@ -191,6 +193,7 @@ int main(int argc,char** argv){
         };
         for(int i=1;i<argc;++i){std::string arg=argv[i];auto next=[&](){if(++i>=argc)throw std::invalid_argument("missing argument value");return std::string(argv[i]);};
             if(i==1 && arg=="repair"){repair_mode=true;continue;}
+            if(arg=="--ed2k"){ed2k=next();if(ed2k.empty())throw std::invalid_argument("empty ED2K link");continue;}
             if(arg=="--version"){std::cout<<"TurboDL experimental shared core, ABI "<<TD_ABI_VERSION<<"\n";return 0;}
             if(arg=="--capabilities"){std::cout<<td_engine_capabilities()<<"\n";return 0;}
             if(arg=="--help" || arg=="-h"){help();return 0;}
@@ -252,6 +255,9 @@ int main(int argc,char** argv){
             else if(arg=="--json")json_output=true;
             else if(arg.starts_with('-'))throw std::invalid_argument("unknown option");else set_source(arg);
         }
+        if(!ed2k.empty() && (repair_mode || torrent || !metalink.empty() || media_protocol!=TD_MEDIA_AUTO ||
+                           source.url.starts_with("magnet:") || output.empty()))
+            throw std::invalid_argument("ED2K requires one HTTP download and an output file");
         if(repair_mode){
             if(source.url.empty() || output.empty())
                 throw std::invalid_argument("repair requires URL and -o EXISTING_PARTIAL_FILE");
@@ -340,7 +346,8 @@ int main(int argc,char** argv){
                 max_segment_bytes,optional(audio_language),optional(video_representation),
                 optional(audio_representation),record_seconds,0};
             submitted=td_media_submit(engine,&media,&id);
-        }else submitted=td_task_submit(engine,&task,&id);
+        }else if(!ed2k.empty())submitted=td_ed2k_http_submit(engine,ed2k.c_str(),&task,&id);
+        else submitted=td_task_submit(engine,&task,&id);
         if(submitted!=TD_OK)throw std::invalid_argument("native task rejected its inputs (code "+std::to_string(submitted)+")");
         std::signal(SIGINT,signal_handler);std::signal(SIGTERM,signal_handler);
         const bool use_tty = !json_output && stdout_is_tty();

@@ -56,6 +56,7 @@ def load():
     lib.td_task_control.argtypes=[C.c_void_p,C.c_uint64,C.c_uint32]
     lib.td_task_forget.argtypes=[C.c_void_p,C.c_uint64]
     lib.td_task_replace_source.argtypes=[C.c_void_p,C.c_uint64,C.POINTER(SourceOptions)]
+    lib.td_engine_network_changed.argtypes=[C.c_void_p]
     lib.td_engine_wait.argtypes=[C.c_void_p,C.POINTER(Event),C.c_uint32,C.POINTER(C.c_uint32),C.c_uint32]
     lib.td_engine_poll.argtypes=[C.c_void_p,C.POINTER(Event),C.c_uint32,C.POINTER(C.c_uint32)]
     lib.td_engine_capabilities.restype=C.c_char_p
@@ -113,6 +114,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.send_response(302);self.send_header('Content-Length','0');self.send_header('Location','/file');self.end_headers();return
         payload=DATA
         if self.path=='/small-slow-first':payload=DATA[:49152]
+        if self.path=='/ed2k-abc':payload=b'abc'
         if self.path=='/changing-validator':payload=DATA[:512*1024]
         if self.path in ('/wide-range','/uniform-tail','/quark-throttle','/recover-503'):payload=self.server.wide_payload
         etag='"fixture-v1"'
@@ -643,6 +645,22 @@ class NativeEngineTests(EngineCase):
         finally:
             self.server.silent_peer_reclaimed.set()
             self.server.silent_peer_release.set()
+
+    def test_default_route_change_reassigns_blocked_ranges(self):
+        self.server.all_stalled_attempts = {}
+        self.server.all_stalled_release = threading.Event()
+        engine = self.engine(connections=2)
+        try:
+            task = self.submit(engine, '/all-stalled', connections=2, read_timeout_ms=15000)
+            self.until(engine,task,lambda s:s.active_requests==2)
+            time.sleep(.15)
+            self.assertEqual(0,self.lib.td_engine_network_changed(engine))
+            done=self.until(engine,task,lambda s:s.state in (COMPLETED,FAILED),timeout=3)
+            self.assertEqual(COMPLETED,done.state,done.message)
+            self.assertEqual(DATA,(self.path/'task.bin').read_bytes())
+            self.assertEqual(len(DATA),done.wire_bytes)
+        finally:
+            self.server.all_stalled_release.set()
 
     def test_all_stalled_ranges_recover_before_read_timeout(self):
         self.server.all_stalled_attempts = {}

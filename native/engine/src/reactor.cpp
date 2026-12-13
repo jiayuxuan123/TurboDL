@@ -3,6 +3,7 @@
 #include "io_queue.hpp"
 #include "scheduler.hpp"
 #include "adaptive.hpp"
+#include "ed2k/verify.hpp"
 #include "storage.hpp"
 #include "torrent.hpp"
 #include "media.hpp"
@@ -170,6 +171,7 @@ struct Task {
     bool has_proxy=false,skip_final_hash=false,auto_concurrency=false;
     uint16_t proxy_port=0;
     td::AdaptiveSlots adaptive;
+    std::optional<td::ed2k::Ed2kFileLink> ed2k;
     Clock::time_point last_progress_emit{};
     std::map<uint64_t,uint32_t> throttled_reclaims;
     uint32_t total_throttled_reclaims=0;
@@ -189,11 +191,8 @@ struct Task {
     Clock::time_point next_stall_check{};
     std::vector<std::unique_ptr<Request>> requests;
     std::vector<CURL*> idle_easies;
-    struct SourceSpeed {
-        double bytes_per_second=0,startup_seconds=0;
-        Clock::time_point last_completed_at{};
-    };
-    std::map<std::string,SourceSpeed> speeds;
+    std::map<std::string,td::SourceEstimate> speeds;
+    uint64_t network_epoch=0;
     std::future<std::string> io;
     uint32_t io_purpose=0,failure_code=0;
     std::string failure_message;
@@ -256,14 +255,15 @@ struct Request {
 std::string source_identity(const Task& task,const Source& source){return origin(source.url)+":"+td::sha256(source.representation.empty()?source.url:"host:"+source.representation)+":"+task.cooldown_group+":"+std::to_string(task.source_offset)+":"+std::to_string(task.source_length);}
 }
 
-extern "C" {static int32_t submit_task(td_engine*,const td_task_options*,td_task_id*,const td::MediaOptions*,bool);}
+extern "C" {static int32_t submit_task(td_engine*,const td_task_options*,td_task_id*,const td::MediaOptions*,bool,const char* = nullptr);}
 
 struct td_engine {
     std::mutex mutex;
     std::map<uint64_t,std::shared_ptr<Task>> tasks;
     std::deque<td_event> events;
     std::condition_variable event_ready;
-    std::atomic<bool> stopping{false};
+    std::atomic<bool> stopping{false},network_changed{false};
+    uint64_t network_epoch=0;
     std::thread reactor;
     td::fs::path directory;
     std::unique_ptr<td::Journal> journal;
@@ -682,7 +682,7 @@ struct td_engine {
             auto* list=curl_slist_append(r.curl_headers,(name+": "+value).c_str());if(!list)throw std::bad_alloc();r.curl_headers=list;
         }
         if(r.http && !has_ua){
-            auto* list=curl_slist_append(r.curl_headers,"User-Agent: TurboDL/0.6.1-beta.1");if(!list)throw std::bad_alloc();r.curl_headers=list;
+            auto* list=curl_slist_append(r.curl_headers,"User-Agent: TurboDL/0.6.1-beta.2");if(!list)throw std::bad_alloc();r.curl_headers=list;
         }
         if(range.begin>0 && !t.etag.empty() && r.source_identity==t.validator_origin){auto* list=curl_slist_append(r.curl_headers,("If-Range: "+t.etag).c_str());if(!list)throw std::bad_alloc();r.curl_headers=list;}
         set(CURLOPT_HTTPHEADER,r.curl_headers);
@@ -786,14 +786,10 @@ struct td_engine {
             const auto seconds=std::chrono::duration<double>(finished_at-r.first_byte_at).count();
             const double measured=r.body_bytes/std::max(.001,seconds);
             auto& speed=t.speeds[r.source_identity];
-            speed.last_completed_at=finished_at;
             if(!r.forbid_reuse){
-                if(speed.bytes_per_second<=0.0)speed.bytes_per_second=measured;
-                else if(measured>=speed.bytes_per_second)speed.bytes_per_second=0.40*speed.bytes_per_second+0.60*measured;
-                else if(measured>=speed.bytes_per_second*0.25)speed.bytes_per_second=0.85*speed.bytes_per_second+0.15*measured;
+                const auto startup=std::chrono::duration<double>(r.first_byte_at-r.started_at).count();
+                speed.observe(measured,startup,finished_at);
             }
-            const auto startup=std::chrono::duration<double>(r.first_byte_at-r.started_at).count();
-            speed.startup_seconds=speed.startup_seconds==0?startup:0.8*speed.startup_seconds+0.2*startup;
             if(source.rate_limit_ceiling>0 && r.started_at>source.last_rate_limit_wave){
                 ++source.clean_completions_since_limit;
                 const uint32_t target_cap=std::min(t.connections,t.host_limit);
@@ -1058,7 +1054,7 @@ struct td_engine {
                 if(!t.expected.empty() && value!=t.expected)state(t,TD_FAILED,TD_ERROR_INTEGRITY,"SHA-256 mismatch; file is not complete");else state(t,TD_COMPLETED);
             }
         }catch(const td::ResourceBusy&){t.prepared=false;release_task(t);t.retry_at=Clock::now()+std::chrono::milliseconds(50);state(t,TD_QUEUED);}
-        catch(const td::IntegrityError&){fail(t,TD_ERROR_INTEGRITY,"Saved bytes failed integrity verification");}
+        catch(const td::IntegrityError&){fail(t,TD_ERROR_INTEGRITY,purpose==3 && t.ed2k?"ED2K integrity verification failed":"Saved bytes failed integrity verification");}
         catch(const ResumeIdentityError&){fail(t,TD_ERROR_IDENTITY_UNVERIFIABLE,"Saved source identity cannot be verified; cache retained");}
         catch(const std::invalid_argument&){fail(t,purpose==4?TD_ERROR_POLICY:TD_ERROR_STORAGE,purpose==4?"Invalid torrent metadata or selection":"Invalid storage request");}
         catch(...){if(purpose==2){t.checkpoint_failed=true;t.failure_code=TD_ERROR_STORAGE;t.failure_message="Disk checkpoint failed; prior checkpoint retained";t.command=4;}else if(!t.command.load())fail(t,TD_ERROR_STORAGE,"Disk operation failed; prior checkpoint retained");}
@@ -1103,6 +1099,24 @@ struct td_engine {
         if(t.command.load()!=0)return;
         if(!allow_task && !t.prepared)return;
         if(!t.prepared){if(t.io.valid())return;if(!admit_task(t))return;state(t,TD_PROBING);t.io_purpose=1;t.io=disk.submit([this,&t]{prepare(t);return std::string{};});return;}
+        if(t.network_epoch!=network_epoch){
+            t.network_epoch=network_epoch;
+            t.adaptive={};
+            t.speeds.clear();
+            // Keep unvalidated and non-seekable streams alive. The reactor
+            // owns range boundaries, and commits buffered writes before reuse.
+            if(t.range_supported && !t.whole_file && (!t.expected.empty() || !t.etag.empty())){
+                for(auto& ptr:t.requests){
+                    auto& r=*ptr;
+                    if(!r.easy || !r.http || r.error || r.network_done || r.redirect ||
+                       r.status!=206 || !r.headers_ready || r.cursor==r.assigned.end)continue;
+                    r.forbid_reuse=true;
+                    r.reclaimed_throttled=true;
+                    detach(r);
+                    flush(r);
+                }
+            }
+        }
         reclaim_stalled(t);
         for(auto& r:t.requests){
             if(r->network_done && !pending_writes(*r) && !r->block_used)completion(*r,r->network_result);
@@ -1128,6 +1142,7 @@ struct td_engine {
                     td::fs::resize_file(target,size);
                     td::sync_target(t.file);
                 }
+                if(t.ed2k)td::ed2k::verify_file(target,*t.ed2k,[this,&t]{return stopping.load() || t.command.load()!=0;});
                 if(stream_verified)return stream_digest;
                 if(skip_hash)return std::string{};
                 return td::sha256_file(target,[this,&t]{return stopping.load() || t.command.load()!=0;});
@@ -1256,6 +1271,14 @@ struct td_engine {
     void run() noexcept{
         try{
             while(!stopping){
+                if(network_changed.exchange(false)){
+#ifdef CURLMNWC_CLEAR_ALL
+                    if(curl_multi_setopt(multi,CURLMOPT_NETWORK_CHANGED,CURLMNWC_CLEAR_ALL)!=CURLM_OK)
+                        throw std::runtime_error("Cannot reset transport caches");
+#endif
+                    ++network_epoch;
+                    dispatch_ready=true;
+                }
                 auto current=list();if(!current.empty())std::rotate(current.begin(),current.begin()+(rotation++%current.size()),current.end());
                 uint32_t admitted=0;for(auto& t:current)if(t->prepared || t->io_purpose==1 || t->io_purpose==4)++admitted;
                 for(auto& t:current){try{bool before=t->prepared || t->io_purpose==1 || t->io_purpose==4;step(*t,admitted<max_tasks);bool after=t->prepared || t->io_purpose==1 || t->io_purpose==4;if(!before && after)++admitted;if(before && !after && admitted)--admitted;}catch(const td::IntegrityError&){fail(*t,TD_ERROR_INTEGRITY,"Saved bytes failed integrity verification");}catch(const std::exception& e){if(t->command.load()==0 && !stopping.load())fail(*t,TD_ERROR_STORAGE,std::string("Storage operation failed: ")+e.what()+"; checkpoint retained");}catch(...){if(t->command.load()==0 && !stopping.load())fail(*t,TD_ERROR_STORAGE,"Storage operation failed; checkpoint retained");}}
@@ -1338,8 +1361,13 @@ int32_t td_engine_create(const td_engine_options* o,td_engine** out){
     try{curl_ready();*out=new td_engine(*o);return TD_OK;}catch(...){return TD_IO_ERROR;}
 }
 int32_t td_engine_destroy(td_engine* e){try{delete e;return TD_OK;}catch(...){return TD_INTERNAL;}}
+int32_t td_engine_network_changed(td_engine* e){
+    if(!e)return TD_INVALID;
+    e->network_changed=true;
+    return curl_multi_wakeup(e->multi)==CURLM_OK?TD_OK:TD_INTERNAL;
+}
 int32_t td_engine_set_speed_limit(td_engine* e,uint64_t speed){if(!e || speed>max_offset)return TD_INVALID;try{td::process_resources().set_speed(e->domain_id,speed);return TD_OK;}catch(...){return TD_INTERNAL;}}
-static int32_t submit_task(td_engine* e,const td_task_options* o,td_task_id* out,const td::MediaOptions* media,bool internal){
+static int32_t submit_task(td_engine* e,const td_task_options* o,td_task_id* out,const td::MediaOptions* media,bool internal,const char* ed2k_link){
     if(!e || !o || !out || o->struct_size<offsetof(td_task_options,network) || o->abi_version!=TD_ABI_VERSION || !o->url || !o->destination || !*o->destination || !o->stable_key || !*o->stable_key || o->connections<1 || o->connections>512 || o->request_window_bytes<8192 || o->request_window_bytes>67108864 || o->header_count>64 || (o->header_count && !o->headers))return TD_INVALID;
     try{
         if(!url_ok(o->url))return TD_UNSUPPORTED;
@@ -1371,6 +1399,15 @@ static int32_t submit_task(td_engine* e,const td_task_options* o,td_task_id* out
             t->auto_concurrency=(o->transfer_flags&TD_TRANSFER_AUTO_CONCURRENCY)!=0;
             if(t->whole_file && t->source_length>=0)return TD_INVALID;
         }
+        if(ed2k_link){
+            if(!http_url(t->url) || t->source_length>=0)return TD_INVALID;
+            auto link=td::ed2k::parse_ed2k_file_link(ed2k_link);
+            if(t->expected_length>=0 && link.size!=static_cast<uint64_t>(t->expected_length))return TD_INVALID;
+            t->expected_length=static_cast<int64_t>(link.size);
+            t->maximum_bytes=t->maximum_bytes?std::min(t->maximum_bytes,link.size):link.size;
+            t->key=td::sha256(t->key+"-ed2k-"+std::string(reinterpret_cast<const char*>(link.file_hash.data()),link.file_hash.size()));
+            t->ed2k=std::move(link);
+        }
         t->internal=internal;
         if(media){
             if(e->buffer_budget<4*1024*1024)return TD_UNSUPPORTED;
@@ -1386,6 +1423,10 @@ static int32_t submit_task(td_engine* e,const td_task_options* o,td_task_id* out
         for(auto& [id,old]:e->tasks){(void)id;std::lock_guard task_lock(old->mutex);if(!terminal(old->view.state) && (old->key==t->key || old->target==t->target))return TD_BUSY;}
         t->id=++e->next_id;t->view.struct_size=sizeof(td_snapshot);t->view.abi_version=TD_ABI_VERSION;t->view.task_id=t->id;t->view.generation=1;t->view.total_bytes=-1;e->tasks[t->id]=t;*out=t->id;curl_multi_wakeup(e->multi);return TD_OK;
     }catch(const std::invalid_argument&){return TD_INVALID;}catch(...){return TD_INTERNAL;}
+}
+int32_t td_ed2k_http_submit(td_engine* e,const char* link,const td_task_options* o,td_task_id* out){
+    if(!link || !*link)return TD_INVALID;
+    return submit_task(e,o,out,nullptr,false,link);
 }
 int32_t td_task_submit(td_engine* e,const td_task_options* o,td_task_id* out){return submit_task(e,o,out,nullptr,false);}
 int32_t td_media_submit(td_engine* e,const td_media_options* o,td_task_id* out){

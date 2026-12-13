@@ -27,14 +27,14 @@ def sample(lib):
     return {k: getattr(metrics, k) for k, _ in metrics._fields_[2:]}
 
 
-def cycle(lib, engine, url, directory, expected, jobs):
+def cycle(lib, engine, url, directory, expected, jobs, index):
     waiting = {}
     submitted = completed = 0
     events = (Event * 128)()
     last = time.monotonic()
     while completed < jobs:
         while submitted < jobs and len(waiting) < 32:
-            key = f"job-{submitted}"
+            key = f"job-{index}-{submitted}"
             path = directory / (key + ".bin")
             opts = TaskOptions(C.sizeof(TaskOptions), ABI, url, str(path).encode(), key.encode(),
                                expected.encode(), None, 0, 4, 262144, 3000, 5000)
@@ -63,7 +63,11 @@ def cycle(lib, engine, url, directory, expected, jobs):
 def run(args):
     os.environ["TD_ENGINE_LIBRARY"] = str(args.library.resolve())
     lib = load()
-    end = time.monotonic() + args.hours * 3600
+    start = time.monotonic()
+    end = start + args.hours * 3600
+    if args.hours:
+        import psutil
+        process = psutil.Process()
     with tempfile.TemporaryDirectory(dir=args.output.parent) as td, Server(("127.0.0.1", 0), Handler) as srv:
         server_thread = threading.Thread(target=srv.serve_forever, daemon=True)
         server_thread.start()
@@ -76,17 +80,25 @@ def run(args):
         try:
             with args.output.open("x") as report:
                 index = 0
-                while index == 0 or time.monotonic() < end:
+                while True:
                     before = time.monotonic()
-                    done = cycle(lib, engine, url, Path(td), sha, args.jobs)
+                    # Each round transfers fresh bytes. Bound the lifetime of
+                    # the payload files, keeping the same engine and its DB.
+                    with tempfile.TemporaryDirectory(dir=td) as batch:
+                        done = cycle(lib, engine, url, Path(batch), sha, args.jobs, index)
                     usage = sample(lib)
                     row = dict(cycle=index, jobs=done, seconds=time.monotonic()-before, resources=usage)
+                    row["elapsed_seconds"] = time.monotonic() - start
+                    if args.hours:
+                        row.update(rss=process.memory_info().rss, threads=process.num_threads(),
+                                   cpu_seconds=sum(process.cpu_times()[:2]), disk_write_bytes=process.io_counters().write_bytes)
                     print(json.dumps(row), file=report, flush=True)
                     if any(usage.values()):
                         raise RuntimeError(f"resources held after queue drained: {usage}")
                     index += 1
-                    if args.hours:
-                        time.sleep(min(10, max(0, end-time.monotonic())))
+                    if time.monotonic() >= end:
+                        break
+                    time.sleep(min(args.interval, max(0, end-time.monotonic())))
         finally:
             check(lib.td_engine_destroy(engine))
             srv.shutdown()
@@ -100,4 +112,8 @@ if __name__ == "__main__":
     cli.add_argument("--output", type=Path, required=True)
     cli.add_argument("--jobs", type=int, default=1000)
     cli.add_argument("--hours", type=float, default=0)
-    run(cli.parse_args())
+    cli.add_argument("--interval", type=float, default=300)
+    args = cli.parse_args()
+    if args.jobs < 1 or args.hours < 0 or args.interval < 1:
+        cli.error("invalid queue size, duration or interval")
+    run(args)

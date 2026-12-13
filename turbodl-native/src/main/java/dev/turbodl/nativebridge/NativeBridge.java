@@ -31,6 +31,7 @@ public final class NativeBridge {
 
     public static native long nCreate(byte[] directory, int tasks, int connections, long bufferBytes, int flags);
     public static native void nDestroy(long handle);
+    public static native void nNetworkChanged(long handle);
     public static native void nSetSpeedLimit(long handle, long bytesPerSecond);
     public static native long nSubmit(long handle, byte[] url, byte[] destination, byte[] stableKey,
         byte[] expectedSha256, byte[][] headerNames, byte[][] headerValues, int connections,

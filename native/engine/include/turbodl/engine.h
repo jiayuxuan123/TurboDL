@@ -226,7 +226,12 @@ typedef struct td_http_metrics {
 TD_API uint32_t td_abi_version(void);
 TD_API int32_t td_engine_create(const td_engine_options*, td_engine** out);
 TD_API int32_t td_engine_destroy(td_engine*);
+/* Notify after a new default route is available. Coalesced on the reactor. */
+TD_API int32_t td_engine_network_changed(td_engine*);
 TD_API int32_t td_engine_set_speed_limit(td_engine*, uint64_t bytes_per_second);
+/* Caller supplies an HTTP(S) URL in the options. Validate the file against
+ * an ED2K link before completion. Embedded peer addresses are never dialed. */
+TD_API int32_t td_ed2k_http_submit(td_engine*, const char* link, const td_task_options*, td_task_id* out);
 TD_API int32_t td_task_submit(td_engine*, const td_task_options*, td_task_id* out);
 /* Parse a bounded UTF-8 Metalink v3/v4 document and submit the selected file
  * through the same task lifecycle, network policy and resource domain.

@@ -247,6 +247,7 @@ class NativeTransferClient(
     fun pause(taskId: Long) = NativeBridge.nControl(activeHandle(),taskId,1)
     fun resume(taskId: Long) = NativeBridge.nControl(activeHandle(),taskId,2)
     fun cancel(taskId: Long) = NativeBridge.nControl(activeHandle(),taskId,3)
+    fun networkChanged() = NativeBridge.nNetworkChanged(activeHandle())
     fun setSpeedLimit(bytesPerSecond: Long) = NativeBridge.nSetSpeedLimit(activeHandle(),bytesPerSecond)
     fun forget(taskId: Long) = NativeBridge.nForget(activeHandle(),taskId)
     fun replaceSource(taskId: Long,url: String,headers: Map<String,String> = emptyMap()) {

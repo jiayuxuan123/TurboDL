@@ -22,6 +22,30 @@ inline uint64_t range_span(uint64_t total, uint64_t remaining, uint32_t slots,
     return std::clamp((span + min_span - 1) / min_span * min_span, min_span, max_span);
 }
 
+// Rate and startup cost have different time scales. Account for consecutive
+// slow observations, but don't let a single short, buffered reply dominate.
+struct SourceEstimate {
+    using Clock=std::chrono::steady_clock;
+    double bytes_per_second=0, startup_seconds=0;
+    Clock::time_point last_completed_at{};
+    unsigned slow_samples=0;
+
+    void observe(double rate, double startup, Clock::time_point now) {
+        if(now-last_completed_at>std::chrono::seconds(20)) *this={};
+        last_completed_at=now;
+        startup_seconds=startup_seconds==0?startup:0.8*startup_seconds+0.2*startup;
+        if(bytes_per_second<=0){bytes_per_second=rate;return;}
+        if(rate<bytes_per_second*0.25){
+            if(++slow_samples<2)return;
+            bytes_per_second=rate;
+        }else{
+            const double gain=rate>bytes_per_second?0.55:0.25;
+            bytes_per_second+=gain*(std::min(rate,3*bytes_per_second)-bytes_per_second);
+        }
+        slow_samples=0;
+    }
+};
+
 class AdaptiveSlots {
     using Clock = std::chrono::steady_clock;
     Clock::time_point since_{}, hold_{};

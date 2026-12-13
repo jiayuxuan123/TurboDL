@@ -11,5 +11,7 @@ ctest --test-dir "$out" --output-on-failure
 cmake --install "$out" --prefix "$out/package"
 export TD_ENGINE_LIBRARY="$out/package/lib/libturbodl_engine.so"
 "$out/package/bin/tdl-vnext" --capabilities
-TD_ENGINE_LIBRARY="$out/libturbodl_engine.so" python3 -m unittest discover -s "$root/tests" -p test_cli.py
+for suite in test_cli.py test_ed2k_peer.py; do
+    TD_ENGINE_LIBRARY="$out/libturbodl_engine.so" python3 -m unittest discover -s "$root/tests" -p "$suite"
+done
 tar -C "$out/package" -czf "$out/turbodl-linux-x64.tar.gz" bin include lib

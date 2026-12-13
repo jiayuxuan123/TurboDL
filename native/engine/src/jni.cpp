@@ -94,6 +94,10 @@ JNIEXPORT jlong JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nCreate(JNIEn
     try{auto path=bytes(env,directory);td_engine_options options{sizeof(options),TD_ABI_VERSION,path.c_str(),static_cast<uint32_t>(tasks),static_cast<uint32_t>(connections),static_cast<uint64_t>(buffer),static_cast<uint32_t>(flags),0};auto value=std::make_shared<Instance>();checked(td_engine_create(&options,&value->engine));std::lock_guard lock(registry_mutex);auto id=++next_handle;registry[id]=std::move(value);return id;}catch(const std::exception& e){error(env,e.what());return 0;}catch(...){error(env,"Native engine creation failed");return 0;}
 }
 JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nDestroy(JNIEnv*,jclass,jlong id){std::shared_ptr<Instance> value;{std::lock_guard lock(registry_mutex);auto it=registry.find(id);if(it!=registry.end()){value=it->second;registry.erase(it);}}}
+JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nNetworkChanged(JNIEnv* env,jclass,jlong id){
+    try{auto value=instance(id);checked(td_engine_network_changed(value->engine));}
+    catch(const std::exception& e){error(env,e.what());}
+}
 JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nSetSpeedLimit(JNIEnv* env,jclass,jlong id,jlong speed){try{auto value=instance(id);if(speed<0)throw std::invalid_argument("Speed limit cannot be negative");checked(td_engine_set_speed_limit(value->engine,static_cast<uint64_t>(speed)));}catch(const std::exception& e){error(env,e.what());}catch(...){error(env,"Speed limit update failed");}}
 JNIEXPORT jlong JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nSubmitHttp(
     JNIEnv* env,jclass,jlong id,jbyteArray url,jbyteArray destination,jbyteArray stable,

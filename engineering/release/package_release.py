@@ -74,7 +74,7 @@ def archive(path, entries):
 
 ANDROID_TARGETS = {'arm64-v8a': (2, 183), 'armeabi-v7a': (1, 40), 'x86_64': (2, 62), 'x86': (1, 3)}
 WINDOWS_ENGINE_FILES = (
-    'tdl-vnext.exe', 'turbodl_engine.dll', 'libcurl-x64.dll', 'libtorrent-rasterbar.dll',
+    'tdl-vnext.exe', 'tdl-ed2k.exe', 'turbodl_engine.dll', 'libcurl-x64.dll', 'libtorrent-rasterbar.dll',
     'avutil-61.dll', 'avcodec-63.dll', 'avformat-63.dll',
 )
 
