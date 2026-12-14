@@ -44,6 +44,22 @@ int main(){
     CHECK(slots.update(now+9s,64,92*mib,24,15)==24);
     CHECK(slots.update(now+10s,64,102*mib,24,15)==18);
     CHECK(slots.update(now+11s,3,112*mib,18,0)==3);
+    // High-TTFB per-connection throttled link: wait for new sockets to warm up,
+    // double on linear throughput scaling, and recover if active > target after hold.
+    td::AdaptiveSlots wan;
+    CHECK(wan.update(now,512,0,1,0,0,0.6)==16);
+    // Still warming up while only 4 of 16 sockets received first byte
+    CHECK(wan.update(now+500ms,512,64*1024,16,0,4,0.6)==16);
+    // Warmup complete once sockets stream; baseline resets without premature drop
+    CHECK(wan.update(now+700ms,512,128*1024,16,0,16,0.6)==16);
+    CHECK(wan.update(now+2s,512,128*1024+320*1024,16,0,16,0.6)==24);
+    // Wait for 24 sockets to stream, then measure linear 1.5x gain -> double to 48
+    CHECK(wan.update(now+2700ms,512,128*1024+480*1024,24,0,24,0.6)==24);
+    CHECK(wan.update(now+4s,512,128*1024+480*1024+480*1024,24,0,24,0.6)==48);
+    // If active stays above target after hold_ expires, re-anchor instead of deadlocking
+    CHECK(wan.update(now+4700ms,512,128*1024+1060*1024,48,0,48,0.6)==48);
+    CHECK(wan.update(now+6s,512,128*1024+1060*1024+200*1024,48,0,48,0.6)==24);
+    CHECK(wan.update(now+12s,512,128*1024+1060*1024+900*1024,48,0,48,0.6)==48);
     td::Coverage coverage;
     coverage.add(0,100);coverage.add(120,200);
     auto hole=coverage.gap(200,65536);

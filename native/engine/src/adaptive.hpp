@@ -70,28 +70,50 @@ inline uint64_t next_span(uint64_t total,uint64_t occupied,uint32_t ceiling,uint
 
 class AdaptiveSlots {
     using Clock = std::chrono::steady_clock;
-    Clock::time_point since_{}, hold_{};
+    Clock::time_point since_{}, hold_{}, ramp_at_{};
     uint64_t bytes_ = 0;
     uint32_t target_ = 0, previous_ = 0, pressure_ = 0;
     double previous_rate_ = 0;
+    bool warming_ = false;
 public:
     uint32_t update(Clock::time_point now, uint32_t cap, uint64_t bytes,
-                    uint32_t active, uint32_t blocked) {
+                    uint32_t active, uint32_t blocked,
+                    uint32_t streaming = UINT32_MAX, double startup_seconds = 0.0) {
         using namespace std::chrono_literals;
         if (!target_ || bytes < bytes_) {
             target_ = std::min(cap, std::clamp(cap / 2, 4u, 16u));
             since_ = now;
             bytes_ = bytes;
+            warming_ = streaming != UINT32_MAX;
+            ramp_at_ = now;
         }
         target_ = std::min(target_, cap);
+        // After a concurrency ramp, wait until newly opened sockets start
+        // delivering bytes (bounded by startup_seconds) before sampling rate.
+        if (warming_) {
+            const uint32_t ready = std::min(active, streaming);
+            const double warm_elapsed = std::chrono::duration<double>(now - ramp_at_).count();
+            const double warm_limit = std::clamp(startup_seconds * 2.5, 0.35, 2.0);
+            if (ready + 1 < target_ && warm_elapsed < warm_limit) return target_;
+            warming_ = false;
+            since_ = now;
+            bytes_ = bytes;
+            return target_;
+        }
+        const double eval_window = std::clamp(0.8 + startup_seconds * 0.5, 0.8, 1.5);
         const double elapsed = std::chrono::duration<double>(now - since_).count();
-        if (elapsed < .8) return target_;
+        if (elapsed < eval_window) return target_;
         const auto delta = bytes - bytes_;
         since_ = now;
         bytes_ = bytes;
-        // A rate collected with more active requests than our new budget
-        // cannot be used as evidence to increase that budget.
-        if (active > target_ || now < hold_) return target_;
+        if (now < hold_) return target_;
+        if (active > target_) {
+            // Slow connections may remain active well past hold_; re-anchor
+            // to active instead of deadlocking below cap indefinitely.
+            target_ = std::min(cap, active);
+            previous_rate_ = 0;
+            return target_;
+        }
         if (blocked && blocked * 2 >= active) {
             if (++pressure_ >= 2) {
                 target_ = std::max(1u, target_ - std::max(1u, target_ / 4));
@@ -109,9 +131,15 @@ public:
             hold_ = now + (rate < previous_rate_ * .88 ? 5s : 3s);
             previous_rate_ = 0; // re-learn after a route or bandwidth change
         } else if (target_ < cap) {
+            const bool strong_linear = previous_rate_ > 0 && rate >= previous_rate_ * 1.35;
             previous_ = target_;
             previous_rate_ = rate;
-            target_ = std::min(cap, target_ + std::max(1u, target_ / 2));
+            const uint32_t step = strong_linear ? target_ : std::max(1u, target_ / 2);
+            target_ = std::min(cap, target_ + step);
+            if (streaming != UINT32_MAX && target_ > previous_) {
+                warming_ = true;
+                ramp_at_ = now;
+            }
         } else previous_rate_ = 0;
         return target_;
     }
