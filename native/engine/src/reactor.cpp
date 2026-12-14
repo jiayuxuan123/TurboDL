@@ -236,7 +236,7 @@ struct Request {
     bool empty_representation=false;
     bool reused_connection=false;
     bool address_rejected=false,address_allowed=false;
-    bool forbid_reuse=false,reclaimed_throttled=false;
+    bool forbid_reuse=false,redispatched=false;
     uint8_t tail_splits=0;
     bool open_ended=false;
     Clock::time_point started_at=Clock::now(),first_byte_at{},sample_at{},last_body_at{},last_tail_split_at{};
@@ -682,7 +682,7 @@ struct td_engine {
             auto* list=curl_slist_append(r.curl_headers,(name+": "+value).c_str());if(!list)throw std::bad_alloc();r.curl_headers=list;
         }
         if(r.http && !has_ua){
-            auto* list=curl_slist_append(r.curl_headers,"User-Agent: TurboDL/0.6.1-beta.2");if(!list)throw std::bad_alloc();r.curl_headers=list;
+            auto* list=curl_slist_append(r.curl_headers,"User-Agent: TurboDL/0.6.1-beta.3");if(!list)throw std::bad_alloc();r.curl_headers=list;
         }
         if(range.begin>0 && !t.etag.empty() && r.source_identity==t.validator_origin){auto* list=curl_slist_append(r.curl_headers,("If-Range: "+t.etag).c_str());if(!list)throw std::bad_alloc();r.curl_headers=list;}
         set(CURLOPT_HTTPHEADER,r.curl_headers);
@@ -699,7 +699,7 @@ struct td_engine {
     void completion(Request& r,CURLcode result){
         Task& t=*r.task;auto& source=t.sources.at(r.source_index);
         if(t.command.load()!=0)return;
-        if(r.reclaimed_throttled){
+        if(r.redispatched){
             if(r.cursor>r.assigned.begin)t.range_retries.erase(r.assigned.begin);
             return;
         }
@@ -829,7 +829,7 @@ struct td_engine {
     }
     static std::pair<double,double> fast_peer_speed(const Task& t,const std::string& identity,Clock::time_point now){
         double speed=0.0,startup=0.0;
-        if(auto found=t.speeds.find(identity);found!=t.speeds.end()){
+        if(auto found=t.speeds.find(identity);found!=t.speeds.end() && found->second.fresh(now)){
             speed=found->second.bytes_per_second;
             startup=found->second.startup_seconds;
         }
@@ -860,6 +860,26 @@ struct td_engine {
         auto [sample,inserted]=samples.try_emplace(identity);
         if(inserted)sample->second=fast_peer_speed(t,identity,now);
         return sample->second;
+    }
+    void change_route(Task& t){
+        t.network_epoch=network_epoch;
+        t.adaptive={};
+        t.speeds.clear();
+        const bool resumable=t.range_supported && !t.whole_file && (!t.expected.empty() || !t.etag.empty());
+        for(auto& ptr:t.requests){
+            auto& r=*ptr;
+            if(!r.easy || !r.http || r.error || r.network_done || r.redirect)continue;
+            // A GET still waiting for its first response has no accepted
+            // bytes to splice. A stream in progress needs identity evidence.
+            const bool probing=r.status==0 && !r.headers_ready && r.body_bytes==0;
+            const bool partial=resumable && r.status==206 && r.headers_ready && r.cursor<r.assigned.end;
+            if(!probing && !partial)continue;
+            r.forbid_reuse=true;
+            r.redispatched=true;
+            t.fresh_connect_offsets.insert(r.cursor);
+            detach(r);
+            flush(r);
+        }
     }
     void reclaim_stalled(Task& t){
         if(!t.range_supported || !t.retry_count || t.requests.empty())return;
@@ -933,7 +953,7 @@ struct td_engine {
                                 ++reclaims;
                                 ++t.total_throttled_reclaims;
                                 t.fresh_connect_offsets.insert(slow.cursor);
-                                slow.reclaimed_throttled=true;
+                                slow.redispatched=true;
                                 slow.network_result=CURLE_OK;
                                 detach(slow);
                                 flush(slow);
@@ -1099,24 +1119,7 @@ struct td_engine {
         if(t.command.load()!=0)return;
         if(!allow_task && !t.prepared)return;
         if(!t.prepared){if(t.io.valid())return;if(!admit_task(t))return;state(t,TD_PROBING);t.io_purpose=1;t.io=disk.submit([this,&t]{prepare(t);return std::string{};});return;}
-        if(t.network_epoch!=network_epoch){
-            t.network_epoch=network_epoch;
-            t.adaptive={};
-            t.speeds.clear();
-            // Keep unvalidated and non-seekable streams alive. The reactor
-            // owns range boundaries, and commits buffered writes before reuse.
-            if(t.range_supported && !t.whole_file && (!t.expected.empty() || !t.etag.empty())){
-                for(auto& ptr:t.requests){
-                    auto& r=*ptr;
-                    if(!r.easy || !r.http || r.error || r.network_done || r.redirect ||
-                       r.status!=206 || !r.headers_ready || r.cursor==r.assigned.end)continue;
-                    r.forbid_reuse=true;
-                    r.reclaimed_throttled=true;
-                    detach(r);
-                    flush(r);
-                }
-            }
-        }
+        if(t.network_epoch!=network_epoch)change_route(t);
         reclaim_stalled(t);
         for(auto& r:t.requests){
             if(r->network_done && !pending_writes(*r) && !r->block_used)completion(*r,r->network_result);
@@ -1183,17 +1186,11 @@ struct td_engine {
         auto request_window=total;
         if(!t.whole_file && http_url(t.url)){
             if(t.total<0){
-                request_window=t.connections==1?max_offset:std::min<uint64_t>(t.window,4ULL*1024*1024);
+                request_window=td::discovery_span(t.connections,t.window,max_offset);
             }else if(t.total>0 && ceiling>1){
-                const auto remaining=total-std::min(total,occupied.bytes());
-                request_window=td::range_span(total,remaining,ceiling,0,0);
-                if(t.sources.size()==1 && total>=16ULL*1024*1024 && !t.speeds.empty()){
-                    const auto& sample=t.speeds.begin()->second;
-                    // Divide unassigned work among idle slots only. Including
-                    // busy slots here repeatedly subdivides the last few MiB.
-                    const auto idle=ceiling-static_cast<uint32_t>(t.requests.size());
-                    request_window=td::range_span(total,remaining,ceiling,sample.bytes_per_second,sample.startup_seconds,idle);
-                }
+                const auto* sample=t.sources.size()==1 && !t.speeds.empty()?&t.speeds.begin()->second:nullptr;
+                request_window=td::next_span(total,occupied.bytes(),ceiling,
+                                             static_cast<uint32_t>(t.requests.size()),sample,now);
             }
         }
         PeerSpeeds tail_samples;

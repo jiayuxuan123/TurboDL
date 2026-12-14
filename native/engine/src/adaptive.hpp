@@ -13,8 +13,10 @@ inline uint64_t range_span(uint64_t total, uint64_t remaining, uint32_t slots,
     if (slots <= 1) return total;
     const auto workers = idle ? idle : slots;
     auto fair = (remaining + workers - 1) / workers;
-    if (total < 16 * 1024 * 1024 || bytes_per_second <= 0)
+    if (total < 16 * 1024 * 1024)
         return std::clamp((total + slots - 1) / slots, min_span, max_span);
+    if (bytes_per_second <= 0)
+        return std::clamp(fair, min_span, max_span);
     const double seconds = std::clamp(8 * startup_seconds, 1.25, 5.0);
     const auto target = static_cast<uint64_t>(std::min<double>(max_span, bytes_per_second * seconds));
     // No request storm when very slow peers share a constrained link.
@@ -29,6 +31,10 @@ struct SourceEstimate {
     double bytes_per_second=0, startup_seconds=0;
     Clock::time_point last_completed_at{};
     unsigned slow_samples=0;
+
+    bool fresh(Clock::time_point now) const {
+        return bytes_per_second>0 && now-last_completed_at<=std::chrono::seconds(20);
+    }
 
     void observe(double rate, double startup, Clock::time_point now) {
         if(now-last_completed_at>std::chrono::seconds(20)) *this={};
@@ -45,6 +51,22 @@ struct SourceEstimate {
         slow_samples=0;
     }
 };
+
+// Limit how much data the first, as yet unmeasured peer owns. A
+// single connection should keep streaming; the caller's smaller window
+// always wins. Once the range headers arrive, idle peers get full spans.
+inline uint64_t discovery_span(uint32_t connections,uint64_t window,uint64_t unlimited){
+    if(connections==1)return unlimited;
+    return std::min<uint64_t>(window,connections>=8?64ULL*1024:4ULL*1024*1024);
+}
+
+inline uint64_t next_span(uint64_t total,uint64_t occupied,uint32_t ceiling,uint32_t active,
+                          const SourceEstimate* sample,SourceEstimate::Clock::time_point now){
+    const auto remaining=total-std::min(total,occupied);
+    const auto idle=ceiling>active?ceiling-active:0u;
+    if(!sample || !sample->fresh(now))return range_span(total,remaining,ceiling,0,0,idle);
+    return range_span(total,remaining,ceiling,sample->bytes_per_second,sample->startup_seconds,idle);
+}
 
 class AdaptiveSlots {
     using Clock = std::chrono::steady_clock;

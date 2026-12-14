@@ -84,6 +84,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             with self.lock:type(self).active-=1
     def serve_get(self):
         with self.lock:self.requests.append((self.path,self.headers.get('Range'),self.headers.get('If-Range'),self.headers.get('Authorization')))
+        if self.path=='/waiting-headers' and not self.server.waiting_headers.is_set():
+            self.server.waiting_headers.set()
+            self.server.release_headers.wait(10)
+            self.close_connection=True
+            return
         if self.path=='/empty':
             self.send_response(416);self.send_header('Content-Range','bytes */0');self.send_header('Content-Length','5');self.end_headers()
             try:self.wfile.write(b'empty')
@@ -645,6 +650,21 @@ class NativeEngineTests(EngineCase):
         finally:
             self.server.silent_peer_reclaimed.set()
             self.server.silent_peer_release.set()
+
+    def test_new_route_wakes_request_stuck_before_headers(self):
+        self.server.waiting_headers = threading.Event()
+        self.server.release_headers = threading.Event()
+        engine = self.engine(connections=4)
+        task = self.submit(engine, '/waiting-headers', connections=4, read_timeout_ms=15000)
+        try:
+            self.assertTrue(self.server.waiting_headers.wait(3))
+            self.assertEqual(0,self.lib.td_engine_network_changed(engine))
+            done=self.until(engine,task,lambda s:s.state in (COMPLETED,FAILED),timeout=4)
+            self.assertEqual(COMPLETED,done.state,done.message)
+            self.assertEqual(DATA,(self.path/'task.bin').read_bytes())
+            self.assertEqual(len(DATA),done.wire_bytes)
+        finally:
+            self.server.release_headers.set()
 
     def test_default_route_change_reassigns_blocked_ranges(self):
         self.server.all_stalled_attempts = {}

@@ -258,7 +258,7 @@ CURLcode perform_range_get(RepairHttpCtx& ctx, const std::string& range_spec) {
             if (to_lower(k) == "user-agent") has_ua = true;
             hdrs = curl_slist_append(hdrs, (k + ": " + v).c_str());
         }
-        if (!has_ua) hdrs = curl_slist_append(hdrs, "User-Agent: TurboDL/0.6.1-beta.2");
+        if (!has_ua) hdrs = curl_slist_append(hdrs, "User-Agent: TurboDL/0.6.1-beta.3");
 
         curl_easy_setopt(easy, CURLOPT_URL, cur_url.c_str());
         curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "http,https");

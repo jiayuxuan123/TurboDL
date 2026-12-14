@@ -23,6 +23,16 @@ int main(){
     CHECK(path.bytes_per_second==110000);
     path.observe(4000000,.03,now+30s);
     CHECK(path.bytes_per_second==4000000 && path.startup_seconds==.03);
+    CHECK(td::discovery_span(1,mib,total)==total);
+    CHECK(td::discovery_span(8,mib,total)==64*1024);
+    CHECK(td::discovery_span(512,8192,total)==8192);
+    // Remaining bytes after discovery span divide cleanly across idle peers in one wave
+    CHECK(td::next_span(16*mib,64*1024,8,1,nullptr,now)*7 >= 16*mib-64*1024);
+    // 64 MiB with 512 slots must still fill all 511 idle peers instead of rounding up to 192 KiB
+    const auto span512 = td::next_span(64*mib,64*1024,512,1,nullptr,now);
+    CHECK(span512*511 >= 64*mib-64*1024 && span512*510 < 64*mib-64*1024);
+    CHECK(td::next_span(total,0,8,3,&path,now+31s)<32*mib);
+    CHECK(td::next_span(total,0,8,3,&path,now+51s)==32*mib);
     td::AdaptiveSlots slots;
     CHECK(slots.update(now,3,0,1,0)==3);
     slots={};
