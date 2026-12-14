@@ -19,7 +19,7 @@ int main(int argc,char** argv){
     td_engine_options options{};
     options.struct_size=sizeof(options);options.abi_version=TD_ABI_VERSION;
     options.checkpoint_directory=argv[1];options.max_active_tasks=1;
-    options.max_total_connections=256;options.buffer_budget_bytes=128*1024*1024;
+    options.max_total_connections=512;options.buffer_budget_bytes=128*1024*1024;
     options.flags=TD_TEST_ALLOW_LOOPBACK;
     if(td_engine_create(&options,&engine)!=TD_OK)return 3;
     std::string line;
@@ -29,12 +29,14 @@ int main(int argc,char** argv){
         if(fields.size()!=6)break;
         try{
             auto seq=std::stoull(fields[0]);auto connections=std::stoul(fields[3]);
-            if(!fields[1].starts_with("http://127.0.0.1:8845/") || connections<1 || connections>256)break;
+            if(!fields[1].starts_with("http://127.0.0.1:8845/") || connections<1 || connections>512)break;
             auto key="bench-"+fields[0];int64_t known_size=std::stoll(fields[4]);
             td_task_options task{};task.struct_size=sizeof(task);task.abi_version=TD_ABI_VERSION;
             task.url=fields[1].c_str();task.destination=fields[2].c_str();task.stable_key=key.c_str();
             task.connections=static_cast<uint32_t>(connections);task.request_window_bytes=262144;
-            task.expected_sha256=fields[5].empty()?nullptr:fields[5].c_str();
+            // A literal "-" is an explicit external-hash-only experiment.
+            if(fields[5]=="-")task.transfer_flags=TD_TRANSFER_SKIP_FINAL_HASH;
+            else task.expected_sha256=fields[5].empty()?nullptr:fields[5].c_str();
             task.expected_size=known_size>0?&known_size:nullptr;
             task.connect_timeout_ms=1500;task.read_timeout_ms=15000;
             using Clock=std::chrono::steady_clock;auto started=Clock::now();

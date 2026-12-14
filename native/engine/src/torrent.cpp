@@ -161,7 +161,7 @@ public:
                     auto priorities=handle_.get_file_priorities();auto info=handle_.torrent_file();bool matches=info && priorities.size()==static_cast<size_t>(info->num_files());
                     for(size_t i=0;matches && i<priorities.size();++i){
                         bool wanted=std::find(options_.selected_files.begin(),options_.selected_files.end(),static_cast<int>(i))!=options_.selected_files.end();
-                        if(info->files().pad_file_at(lt::file_index_t(static_cast<int>(i))))wanted=false;
+                        if(info->layout().pad_file_at(lt::file_index_t(static_cast<int>(i))))wanted=false;
                         matches=(priorities[i]>lt::dont_download)==wanted;
                     }
                     if(matches)selection_pending_=false;
@@ -198,12 +198,20 @@ public:
         if(status.has_metadata && !options_.selected_files.empty()){
             auto info=handle_.torrent_file();auto progress=handle_.file_progress(lt::torrent_handle::piece_granularity);
             view_.downloaded_bytes=0;view_.total_bytes=0;
-            for(auto index:options_.selected_files){view_.downloaded_bytes+=static_cast<uint64_t>(std::max<int64_t>(progress.at(static_cast<size_t>(index)),0));view_.total_bytes+=info->files().file_size(lt::file_index_t(index));}
+            for(auto index:options_.selected_files){view_.downloaded_bytes+=static_cast<uint64_t>(std::max<int64_t>(progress.at(static_cast<size_t>(index)),0));view_.total_bytes+=info->layout().file_size(lt::file_index_t(index));}
         }
         view_.wire_bytes=static_cast<uint64_t>(std::max<int64_t>(status.total_payload_download,0));view_.active_requests=static_cast<uint32_t>(std::max(status.num_peers,0));view_.peak_active_requests=std::max(view_.peak_active_requests,view_.active_requests);
         if(!pending_)view_.state=rechecking_?TD_VERIFYING:status.has_metadata?TD_TRANSFERRING:TD_PROBING;
         if(status.is_finished && !pending_ && !rechecking_ && !selection_pending_ && view_.total_bytes>=0 && view_.downloaded_bytes==static_cast<uint64_t>(view_.total_bytes)){if(!finished_at_)finished_at_=std::chrono::steady_clock::now();if(std::chrono::steady_clock::now()-*finished_at_>=std::chrono::seconds(options_.seed_seconds)){pending_=4;view_.state=TD_VERIFYING;handle_.pause();}}
-        if(!pending_ && !saving_ && std::chrono::steady_clock::now()-last_saved_>std::chrono::seconds(2)){handle_.save_resume_data(lt::torrent_handle::flush_disk_cache|lt::torrent_handle::save_info_dict);saving_=true;}
+        // Idle swarms need no repeated disk flush. A metadata transition is
+        // significant even when no file bytes have arrived. Final saves are unconditional.
+        if(!pending_ && !saving_ && (view_.downloaded_bytes!=saved_progress_ || view_.total_bytes!=saved_total_) &&
+           std::chrono::steady_clock::now()-last_saved_>std::chrono::seconds(2)){
+            handle_.save_resume_data(lt::torrent_handle::flush_disk_cache|lt::torrent_handle::save_info_dict);
+            saved_progress_=view_.downloaded_bytes;
+            saved_total_=view_.total_bytes;
+            saving_=true;
+        }
     }
     void control(uint32_t command)override{
         if(command==TD_RESUME){throw std::logic_error("Resume requires recreating the protocol job");}
@@ -237,8 +245,8 @@ private:
             int64_t begin=static_cast<int64_t>(i)*info->piece_length(),end=begin+info->piece_size(lt::piece_index_t(i));
             if(options_.selected_files.empty())count+=static_cast<uint64_t>(end-begin);
             else for(auto index:options_.selected_files){
-                auto offset=info->files().file_offset(lt::file_index_t(index));
-                auto length=info->files().file_size(lt::file_index_t(index));
+                auto offset=info->layout().file_offset(lt::file_index_t(index));
+                auto length=info->layout().file_size(lt::file_index_t(index));
                 if(offset<end && offset+length>begin)count+=static_cast<uint64_t>(std::min(end,offset+length)-std::max(begin,offset));
             }
         }
@@ -254,6 +262,8 @@ private:
     uint64_t last_speed_=0,checkpoint_bytes_=0;
     std::optional<std::chrono::steady_clock::time_point> finished_at_;
     std::optional<std::chrono::steady_clock::time_point> stop_deadline_;
+    uint64_t saved_progress_=0;
+    int64_t saved_total_=-2;
     std::chrono::steady_clock::time_point last_saved_=std::chrono::steady_clock::now();
     PeerLeases leases_;
     RateShare rate_;

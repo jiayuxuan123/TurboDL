@@ -30,7 +30,7 @@ struct Unit {
     std::optional<size_t> key;
     std::array<uint8_t,16> iv{};
     uint64_t child=0,network_size=0,downloaded=0,durable=0;
-    bool is_key=false,ready=false,raw_done=false,checked=false;
+    bool is_key=false,ready=false,raw_done=false;
 };
 struct Track {std::string name;std::vector<size_t> pieces;std::map<std::string,std::string> seen;double duration=0;uint64_t last_sequence=0;bool has_sequence=false,allow_resume_gap=false;};
 struct Node {
@@ -153,7 +153,7 @@ private:
                 r.ready=target_size(root/"product.mp4")==r.product.size && sha256_file(root/"product.mp4",[&]{return stop->load();})==r.product.sha256;
             }
             return r;
-        },[this](Initialized r){state_=std::move(r.state);root_lock_=std::move(r.root_lock);target_lock_=std::move(r.target_lock);stored_=std::move(r.stored);resumed_=r.resumed;product_=std::move(r.product);published_=r.published;ready_product_=r.ready;initialized_=true;nodes_.push_back({"root",options_.url,"auto"});});
+        },[this](Initialized r){state_=std::move(r.state);root_lock_=std::move(r.root_lock);target_lock_=std::move(r.target_lock);stored_=std::move(r.stored);resumed_=r.resumed;product_=std::move(r.product);published_=r.published;ready_product_=r.ready;initialized_=true;Node root{};root.id="root";root.url=options_.url;root.role="auto";nodes_.push_back(std::move(root));});
     }
     std::vector<uint64_t> children()const{
         std::vector<uint64_t> ids;for(const auto& n:nodes_)if(n.child)ids.push_back(n.child);for(const auto& u:units_)if(u.child)ids.push_back(u.child);return ids;
@@ -203,7 +203,7 @@ private:
         if(pending_!=4){view_.error=0;view_.message[0]=0;}release();
     }
     void release(){state_.reset();root_lock_.reset();target_lock_.reset();}
-    size_t track(const std::string& name){for(size_t i=0;i<tracks_.size();++i)if(tracks_[i].name==name)return i;tracks_.push_back(Track{name});tracks_.back().allow_resume_gap=resumed_;return tracks_.size()-1;}
+    size_t track(const std::string& name){for(size_t i=0;i<tracks_.size();++i)if(tracks_[i].name==name)return i;Track t{};t.name=name;t.allow_resume_gap=resumed_;tracks_.push_back(std::move(t));return tracks_.size()-1;}
     size_t unit(const std::string& url,const std::optional<MediaByteRange>& range,const std::optional<HlsKey>& key,const std::string& key_scope,bool is_key=false){
         std::optional<size_t> key_index;
         if(key)key_index=unit(key->url,std::nullopt,std::nullopt,key_scope+":"+std::to_string(key->generation),true);
@@ -298,9 +298,15 @@ private:
         }
         return false;
     }
+    // Manifests append units. Avoid rescanning the entire recording on
+    // every reactor wakeup. A busy submit must keep its place in the queue.
+    size_t checked_units_=0, next_unit_=0;
     bool validate_units(){
         std::vector<std::pair<size_t,StoredMediaUnit>> checks;
-        for(size_t i=0;i<units_.size();++i)if(!units_[i].checked){units_[i].checked=true;if(auto value=stored_.find(units_[i].id);value!=stored_.end())checks.emplace_back(i,value->second);}
+        while(checked_units_<units_.size()){
+            auto i=checked_units_++;
+            if(auto value=stored_.find(units_[i].id);value!=stored_.end())checks.emplace_back(i,value->second);
+        }
         if(checks.empty())return false;
         auto paths=std::vector<fs::path>{};for(auto& [i,value]:checks){(void)value;paths.push_back(units_[i].plain);}auto* stop=&stop_;
         schedule([checks=std::move(checks),paths=std::move(paths),stop]{std::vector<std::pair<size_t,StoredMediaUnit>> valid;for(size_t n=0;n<checks.size();++n){if(stop->load())throw MediaCancelled();auto& value=checks[n].second;if(fs::is_regular_file(paths[n]) && target_size(paths[n])==value.size && sha256_file(paths[n],[&]{return stop->load();})==value.sha256)valid.push_back(checks[n]);}return valid;},[this](auto valid){for(const auto& [i,value]:valid){units_[i].ready=true;units_[i].network_size=value.network_size;}});
@@ -325,8 +331,11 @@ private:
         return false;
     }
     void start_units(){
+        if(next_unit_==checked_units_)return;
         size_t active=children().size();
-        for(auto& u:units_)if(active<options_.parallel && u.checked && !u.ready && !u.raw_done && !u.child){
+        for(;active<options_.parallel && next_unit_<checked_units_;++next_unit_){
+            auto& u=units_[next_unit_];
+            if(u.ready)continue;
             u.child=host_.submit({u.url,u.fetch_key,u.raw,u.range,u.is_key?16:options_.maximum_segment_bytes,u.is_key?16:-1});++active;
         }
     }

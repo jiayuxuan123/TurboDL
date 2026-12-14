@@ -29,6 +29,9 @@ public final class NativeHttpOptionsSmoke {
                 NativeSnapshot snapshot = NativeBridge.nQuery(engine, task);
                 long state = snapshot.counters[2];
                 if (state == 6) {
+                    long[] stats = NativeBridge.nTransferStats(engine, task);
+                    if (stats.length != 6 || stats[5] != 2 || stats[3] != 32123)
+                        throw new AssertionError("Missing native transfer statistics");
                     if (snapshot.counters[7] != 32123 || Files.size(target.toPath()) != 32123
                         || !args[3].equals(snapshot.sha256)) {
                         throw new AssertionError("Unexpected native slice output");

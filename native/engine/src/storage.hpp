@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <vector>
 struct sqlite3;
+struct sqlite3_stmt;
 namespace td {
 namespace fs = std::filesystem;
 inline constexpr uint32_t max_block_bytes=1024*1024;
@@ -38,6 +39,7 @@ fs::path native_path(const fs::path& path);
 fs::path canonical_target(const fs::path& path);
 std::string logical_path(const fs::path& path);
 uint64_t target_size(const fs::path& path);
+uint64_t available_disk_space(const fs::path& path);
 class FileLock {
 public:
     explicit FileLock(const fs::path& path);
@@ -62,12 +64,21 @@ public:
     explicit Journal(const fs::path& path);
     ~Journal();
     std::optional<Saved> load(const std::string& key);
-    void save(const std::string& key,const Saved& record,const std::vector<BlockDigest>& blocks={});
+    void save(const std::string& key,const Saved& record,const std::vector<BlockDigest>& blocks={},
+              const std::vector<uint64_t>& discard={});
     std::optional<Coverage> verified_coverage(const std::string& key,const fs::path& path,
-        uint64_t durable,int64_t total,const std::function<bool()>& cancelled);
+        uint64_t durable,int64_t total,const std::function<bool()>& cancelled,
+        std::vector<uint64_t>* damaged=nullptr);
     void erase(const std::string& key);
 private:
     sqlite3* db_=nullptr;
+    sqlite3_stmt* load_stmt_=nullptr;
+    sqlite3_stmt* upsert_task_stmt_=nullptr;
+    sqlite3_stmt* delete_block_stmt_=nullptr;
+    sqlite3_stmt* upsert_block_stmt_=nullptr;
+    sqlite3_stmt* erase_blocks_stmt_=nullptr;
+    sqlite3_stmt* erase_task_stmt_=nullptr;
+    sqlite3_stmt* select_blocks_stmt_=nullptr;
 };
 FILE* open_target(const fs::path& path,bool existing);
 void seek_target(FILE* file,uint64_t offset);

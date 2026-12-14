@@ -91,6 +91,10 @@ void ResourceDomain::set_speed(uint64_t owner,uint64_t speed){
     tokens_=0;token_time_=std::chrono::steady_clock::now();
     refresh_limiter_locked();wake_locked();
 }
+void ResourceDomain::set_max_tasks(uint64_t owner,uint32_t tasks){
+    std::lock_guard lock(mutex_);auto it=owners_.find(owner);if(it!=owners_.end())it->second.tasks=tasks;
+    wake_locked();
+}
 bool ResourceDomain::speed_limited(){return limiter_enabled_.load(std::memory_order_relaxed);}
 void ResourceDomain::refresh_limiter_locked(){
     const bool enabled=speed_locked()>0;

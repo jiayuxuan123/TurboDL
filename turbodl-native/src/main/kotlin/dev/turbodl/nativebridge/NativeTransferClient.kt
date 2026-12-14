@@ -92,6 +92,19 @@ class NativeTransferClient(
         NativeBridge.nConnectPeer(activeHandle(), taskId, address.encodeToByteArray(), port)
     }
 
+    enum class Identity { UNVERIFIED, VALIDATOR, EXPECTED_SHA256 }
+
+    data class TransferStats(
+        val reusedBytes: Long, val invalidatedBytes: Long, val tailHandoffs: Long,
+        val rangeBytes: Long, val concurrencyTarget: Int, val identity: Identity,
+    )
+
+    /** For file transfers on engines advertising transfer_stats. */
+    fun transferStats(taskId: Long): TransferStats {
+        val m = NativeBridge.nTransferStats(activeHandle(), taskId)
+        return TransferStats(m[0], m[1], m[2], m[3], m[4].toInt(), Identity.values()[m[5].toInt()])
+    }
+
     data class HttpMetrics(
         val finishedRequests: Long, val newConnections: Long,
         val dnsMicrosecondsSum: Long, val connectMicrosecondsSum: Long,
@@ -234,6 +247,7 @@ class NativeTransferClient(
     fun pause(taskId: Long) = NativeBridge.nControl(activeHandle(),taskId,1)
     fun resume(taskId: Long) = NativeBridge.nControl(activeHandle(),taskId,2)
     fun cancel(taskId: Long) = NativeBridge.nControl(activeHandle(),taskId,3)
+    fun networkChanged() = NativeBridge.nNetworkChanged(activeHandle())
     fun setSpeedLimit(bytesPerSecond: Long) = NativeBridge.nSetSpeedLimit(activeHandle(),bytesPerSecond)
     fun forget(taskId: Long) = NativeBridge.nForget(activeHandle(),taskId)
     fun replaceSource(taskId: Long,url: String,headers: Map<String,String> = emptyMap()) {

@@ -31,6 +31,7 @@ public final class NativeBridge {
 
     public static native long nCreate(byte[] directory, int tasks, int connections, long bufferBytes, int flags);
     public static native void nDestroy(long handle);
+    public static native void nNetworkChanged(long handle);
     public static native void nSetSpeedLimit(long handle, long bytesPerSecond);
     public static native long nSubmit(long handle, byte[] url, byte[] destination, byte[] stableKey,
         byte[] expectedSha256, byte[][] headerNames, byte[][] headerValues, int connections,
@@ -60,6 +61,7 @@ public final class NativeBridge {
         byte[] destinationDirectory, byte[] stableKey, int peerLimit, int seedSeconds,
         int[] selectedFiles, long downloadBytesPerSecond, long uploadBytesPerSecond);
     public static native void nConnectPeer(long handle, long task, byte[] address, int port);
+    public static native long[] nTransferStats(long handle, long task);
     public static native long[] nHttpMetrics(long handle, long task);
     public static native long nSubmitMetalink(long handle, byte[] document, byte[] baseUrl,
         byte[] fileName, byte[] destination, byte[] stableKey, int connections,

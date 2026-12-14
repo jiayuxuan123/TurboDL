@@ -62,6 +62,7 @@ struct Source {
 void help() {
     std::cout
         << "tdl-vnext URL [-o FILE] [OPTIONS]\n"
+        << "tdl-vnext --ed2k LINK HTTP_URL -o FILE [OPTIONS]\n"
         << "tdl-vnext repair URL -o EXISTING_PARTIAL_FILE [--proxy URL] [--header 'K: V'] [--insecure]\n"
         << "tdl-vnext --hls URL | --dash URL -o FILE [OPTIONS]\n"
         << "tdl-vnext --torrent FILE_OR_MAGNET -o DIRECTORY [OPTIONS]\n"
@@ -146,7 +147,14 @@ void report(td_engine* engine, const td_snapshot& s, uint64_t elapsed){
     metrics.struct_size = sizeof(metrics);
     metrics.abi_version = TD_ABI_VERSION;
     td_task_http_metrics(engine, s.task_id, &metrics);
-    std::cout<<"{\"task_id\":"<<s.task_id<<",\"generation\":"<<s.generation<<",\"state\":"<<s.state<<",\"error_code\":"<<s.error<<",\"http_status\":"<<s.http_status<<",\"downloaded_bytes\":"<<s.downloaded_bytes<<",\"durable_bytes\":"<<s.durable_bytes<<",\"wire_bytes\":"<<s.wire_bytes<<",\"total_bytes\":"<<s.total_bytes<<",\"requests\":"<<s.request_count<<",\"active_requests\":"<<s.active_requests<<",\"peak_active_requests\":"<<s.peak_active_requests<<",\"negotiated_http_versions\":"<<metrics.negotiated_versions<<",\"peak_connections\":"<<metrics.peak_connections<<",\"elapsed_ms\":"<<elapsed<<",\"sha256\":"<<quote(s.sha256)<<",\"message\":"<<quote(s.message)<<"}\n"<<std::flush;
+    td_transfer_stats stats{};stats.struct_size=sizeof(stats);stats.abi_version=TD_ABI_VERSION;
+    const bool transfer=td_task_transfer_stats(engine,s.task_id,&stats)==TD_OK;
+    const char* identity=!transfer?"n/a":stats.identity==TD_EXPECTED_SHA256?"expected_sha256":
+                         stats.identity==TD_VALIDATOR?"validator":"unverified";
+    std::cout<<"{\"task_id\":"<<s.task_id<<",\"generation\":"<<s.generation<<",\"state\":"<<s.state<<",\"error_code\":"<<s.error<<",\"http_status\":"<<s.http_status<<",\"downloaded_bytes\":"<<s.downloaded_bytes<<",\"durable_bytes\":"<<s.durable_bytes<<",\"wire_bytes\":"<<s.wire_bytes<<",\"total_bytes\":"<<s.total_bytes<<",\"requests\":"<<s.request_count<<",\"active_requests\":"<<s.active_requests<<",\"peak_active_requests\":"<<s.peak_active_requests<<",\"negotiated_http_versions\":"<<metrics.negotiated_versions<<",\"peak_connections\":"<<metrics.peak_connections<<",\"identity\":"<<quote(identity)
+        <<",\"reused_bytes\":"<<stats.reused_bytes<<",\"invalidated_bytes\":"<<stats.invalidated_bytes
+        <<",\"tail_handoffs\":"<<stats.tail_handoffs<<",\"range_bytes\":"<<stats.range_bytes
+        <<",\"concurrency_target\":"<<stats.concurrency_target<<",\"elapsed_ms\":"<<elapsed<<",\"sha256\":"<<quote(s.sha256)<<",\"message\":"<<quote(s.message)<<"}\n"<<std::flush;
 }
 }
 int main(int argc,char** argv){
@@ -167,6 +175,7 @@ int main(int argc,char** argv){
     td_engine* engine=nullptr;
     try{
         Source source;
+        std::string ed2k;
         std::vector<Source> mirrors;
         std::string output,key="cli-task",hash,journal,metalink,base,file_name;
         std::string username,password,proxy,ca,known_hosts,public_key,private_key,doh;
@@ -184,6 +193,7 @@ int main(int argc,char** argv){
         };
         for(int i=1;i<argc;++i){std::string arg=argv[i];auto next=[&](){if(++i>=argc)throw std::invalid_argument("missing argument value");return std::string(argv[i]);};
             if(i==1 && arg=="repair"){repair_mode=true;continue;}
+            if(arg=="--ed2k"){ed2k=next();if(ed2k.empty())throw std::invalid_argument("empty ED2K link");continue;}
             if(arg=="--version"){std::cout<<"TurboDL experimental shared core, ABI "<<TD_ABI_VERSION<<"\n";return 0;}
             if(arg=="--capabilities"){std::cout<<td_engine_capabilities()<<"\n";return 0;}
             if(arg=="--help" || arg=="-h"){help();return 0;}
@@ -245,6 +255,9 @@ int main(int argc,char** argv){
             else if(arg=="--json")json_output=true;
             else if(arg.starts_with('-'))throw std::invalid_argument("unknown option");else set_source(arg);
         }
+        if(!ed2k.empty() && (repair_mode || torrent || !metalink.empty() || media_protocol!=TD_MEDIA_AUTO ||
+                           source.url.starts_with("magnet:") || output.empty()))
+            throw std::invalid_argument("ED2K requires one HTTP download and an output file");
         if(repair_mode){
             if(source.url.empty() || output.empty())
                 throw std::invalid_argument("repair requires URL and -o EXISTING_PARTIAL_FILE");
@@ -333,7 +346,8 @@ int main(int argc,char** argv){
                 max_segment_bytes,optional(audio_language),optional(video_representation),
                 optional(audio_representation),record_seconds,0};
             submitted=td_media_submit(engine,&media,&id);
-        }else submitted=td_task_submit(engine,&task,&id);
+        }else if(!ed2k.empty())submitted=td_ed2k_http_submit(engine,ed2k.c_str(),&task,&id);
+        else submitted=td_task_submit(engine,&task,&id);
         if(submitted!=TD_OK)throw std::invalid_argument("native task rejected its inputs (code "+std::to_string(submitted)+")");
         std::signal(SIGINT,signal_handler);std::signal(SIGTERM,signal_handler);
         const bool use_tty = !json_output && stdout_is_tty();
@@ -362,11 +376,12 @@ int main(int argc,char** argv){
             }else if(is_done && use_tty){
                 render_tty_progress(engine,s,elapsed,inst_bps,true);
             }
-            td_event events[32];uint32_t count=0;td_engine_poll(engine,events,32,&count);
             if(s.state==TD_COMPLETED){result=0;break;}if(s.state==TD_FAILED || s.state==TD_CANCELLED)break;
             if(!stopping && (interrupted || elapsed>deadline_seconds*1000)){td_task_control(engine,id,TD_PAUSE);stopping=true;}
             if(stopping && s.state==TD_PAUSED){if(use_tty)render_tty_progress(engine,s,elapsed,inst_bps,true);result=interrupted?130:124;break;}
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            td_event events[32];uint32_t count=0;
+            if(td_engine_wait(engine,events,32,&count,50)!=TD_OK)
+                throw std::runtime_error("native event wait failed");
         }
         td_engine_destroy(engine);return result;
     }catch(const std::invalid_argument& e){if(engine)td_engine_destroy(engine);std::cerr<<e.what()<<"\n";return 2;}
