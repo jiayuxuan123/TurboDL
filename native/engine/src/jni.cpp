@@ -78,20 +78,39 @@ struct TransferInput {
 };
 void checked(int result){if(result!=TD_OK)throw std::runtime_error("Native operation failed with code "+std::to_string(result));}
 void error(JNIEnv* env,const char* message){if(env->ExceptionCheck())return;auto c=env->FindClass("java/lang/IllegalStateException");if(c){env->ThrowNew(c,message);env->DeleteLocalRef(c);}}
+std::mutex snapshot_cache_mutex;
+jclass snapshot_cls_cache=nullptr;
+jmethodID snapshot_ctor_cache=nullptr;
+bool resolve_snapshot_class(JNIEnv* env,jclass& cls,jmethodID& ctor){
+    std::lock_guard lock(snapshot_cache_mutex);
+    if(!snapshot_cls_cache){
+        auto local=env->FindClass("dev/turbodl/nativebridge/NativeSnapshot");
+        if(!local)return false;
+        auto m=env->GetMethodID(local,"<init>","([JLjava/lang/String;Ljava/lang/String;)V");
+        if(!m){env->DeleteLocalRef(local);return false;}
+        auto global=static_cast<jclass>(env->NewGlobalRef(local));
+        env->DeleteLocalRef(local);
+        if(!global)return false;
+        snapshot_cls_cache=global;
+        snapshot_ctor_cache=m;
+    }
+    cls=snapshot_cls_cache;
+    ctor=snapshot_ctor_cache;
+    return true;
+}
 jobject snapshot(JNIEnv* env,const td_snapshot& s,uint64_t sequence=0,uint32_t kind=0){
     jlong values[]={static_cast<jlong>(s.task_id),static_cast<jlong>(s.generation),s.state,s.error,static_cast<jlong>(s.downloaded_bytes),static_cast<jlong>(s.durable_bytes),static_cast<jlong>(s.wire_bytes),s.total_bytes,static_cast<jlong>(s.request_count),s.active_requests,s.peak_active_requests,s.http_status,static_cast<jlong>(sequence),kind};
     auto counters=env->NewLongArray(14);if(!counters)return nullptr;env->SetLongArrayRegion(counters,0,14,values);
     auto hash=env->NewStringUTF(s.sha256),message=env->NewStringUTF(s.message);
-    auto cls=env->FindClass("dev/turbodl/nativebridge/NativeSnapshot");if(!cls)return nullptr;
-    auto ctor=env->GetMethodID(cls,"<init>","([JLjava/lang/String;Ljava/lang/String;)V");
-    auto result=ctor?env->NewObject(cls,ctor,counters,hash,message):nullptr;
-    env->DeleteLocalRef(counters);env->DeleteLocalRef(hash);env->DeleteLocalRef(message);env->DeleteLocalRef(cls);return result;
+    jclass cls=nullptr;jmethodID ctor=nullptr;
+    auto result=resolve_snapshot_class(env,cls,ctor)?env->NewObject(cls,ctor,counters,hash,message):nullptr;
+    env->DeleteLocalRef(counters);env->DeleteLocalRef(hash);env->DeleteLocalRef(message);return result;
 }
 }
 
 extern "C" {
 JNIEXPORT jlong JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nCreate(JNIEnv* env,jclass,jbyteArray directory,jint tasks,jint connections,jlong buffer,jint flags){
-    try{auto path=bytes(env,directory);td_engine_options options{sizeof(options),TD_ABI_VERSION,path.c_str(),static_cast<uint32_t>(tasks),static_cast<uint32_t>(connections),static_cast<uint64_t>(buffer),static_cast<uint32_t>(flags),0};auto value=std::make_shared<Instance>();checked(td_engine_create(&options,&value->engine));std::lock_guard lock(registry_mutex);auto id=++next_handle;registry[id]=std::move(value);return id;}catch(const std::exception& e){error(env,e.what());return 0;}catch(...){error(env,"Native engine creation failed");return 0;}
+    try{auto path=bytes(env,directory);td_engine_options options{sizeof(options),TD_ABI_VERSION,path.c_str(),static_cast<uint32_t>(tasks),static_cast<uint32_t>(connections),static_cast<uint64_t>(buffer),static_cast<uint32_t>(flags),0,0};auto value=std::make_shared<Instance>();checked(td_engine_create(&options,&value->engine));std::lock_guard lock(registry_mutex);auto id=++next_handle;registry[id]=std::move(value);return id;}catch(const std::exception& e){error(env,e.what());return 0;}catch(...){error(env,"Native engine creation failed");return 0;}
 }
 JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nDestroy(JNIEnv*,jclass,jlong id){std::shared_ptr<Instance> value;{std::lock_guard lock(registry_mutex);auto it=registry.find(id);if(it!=registry.end()){value=it->second;registry.erase(it);}}}
 JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nNetworkChanged(JNIEnv* env,jclass,jlong id){
@@ -99,6 +118,8 @@ JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nNetworkChange
     catch(const std::exception& e){error(env,e.what());}
 }
 JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nSetSpeedLimit(JNIEnv* env,jclass,jlong id,jlong speed){try{auto value=instance(id);if(speed<0)throw std::invalid_argument("Speed limit cannot be negative");checked(td_engine_set_speed_limit(value->engine,static_cast<uint64_t>(speed)));}catch(const std::exception& e){error(env,e.what());}catch(...){error(env,"Speed limit update failed");}}
+JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nSetMaxActiveTasks(JNIEnv* env,jclass,jlong id,jint tasks){try{auto value=instance(id);if(tasks<1 || tasks>64)throw std::invalid_argument("Max active tasks must be in 1..64");checked(td_engine_set_max_active_tasks(value->engine,static_cast<uint32_t>(tasks)));}catch(const std::exception& e){error(env,e.what());}catch(...){error(env,"Max active tasks update failed");}}
+JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nSetTaskSpeedLimit(JNIEnv* env,jclass,jlong id,jlong task,jlong speed){try{auto value=instance(id);if(speed<0)throw std::invalid_argument("Task speed limit cannot be negative");checked(td_task_set_speed_limit(value->engine,static_cast<td_task_id>(task),static_cast<uint64_t>(speed)));}catch(const std::exception& e){error(env,e.what());}catch(...){error(env,"Task speed limit update failed");}}
 JNIEXPORT jlong JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nSubmitHttp(
     JNIEnv* env,jclass,jlong id,jbyteArray url,jbyteArray destination,jbyteArray stable,
     jbyteArray expected,jobjectArray names,jobjectArray values,jint connections,jlong window,
@@ -196,10 +217,10 @@ JNIEXPORT jlongArray JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nMediaDe
     }catch(const std::exception& e){error(env,e.what());return nullptr;}catch(...){error(env,"Native media details failed");return nullptr;}
 }
 JNIEXPORT jobjectArray JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nPoll(JNIEnv* env,jclass,jlong id,jint capacity){
-    try{if(capacity<0 || capacity>256)throw std::invalid_argument("Event capacity is invalid");auto value=instance(id);std::vector<td_event> events(static_cast<size_t>(capacity));uint32_t count=0;checked(td_engine_poll(value->engine,events.data(),static_cast<uint32_t>(capacity),&count));auto cls=env->FindClass("dev/turbodl/nativebridge/NativeSnapshot");if(!cls)return nullptr;auto result=env->NewObjectArray(static_cast<jsize>(count),cls,nullptr);env->DeleteLocalRef(cls);if(!result)return nullptr;for(uint32_t i=0;i<count;++i){auto item=snapshot(env,events[i].snapshot,events[i].sequence,events[i].kind);if(!item)return nullptr;env->SetObjectArrayElement(result,static_cast<jsize>(i),item);env->DeleteLocalRef(item);}return result;}catch(const std::exception& e){error(env,e.what());return nullptr;}catch(...){error(env,"Native event query failed");return nullptr;}
+    try{if(capacity<0 || capacity>256)throw std::invalid_argument("Event capacity is invalid");auto value=instance(id);std::vector<td_event> events(static_cast<size_t>(capacity));uint32_t count=0;checked(td_engine_poll(value->engine,events.data(),static_cast<uint32_t>(capacity),&count));jclass cls=nullptr;jmethodID ctor=nullptr;if(!resolve_snapshot_class(env,cls,ctor))return nullptr;auto result=env->NewObjectArray(static_cast<jsize>(count),cls,nullptr);if(!result)return nullptr;for(uint32_t i=0;i<count;++i){auto item=snapshot(env,events[i].snapshot,events[i].sequence,events[i].kind);if(!item)return nullptr;env->SetObjectArrayElement(result,static_cast<jsize>(i),item);env->DeleteLocalRef(item);}return result;}catch(const std::exception& e){error(env,e.what());return nullptr;}catch(...){error(env,"Native event query failed");return nullptr;}
 }
 JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nControl(JNIEnv* env,jclass,jlong id,jlong task,jint command){try{auto value=instance(id);checked(td_task_control(value->engine,static_cast<td_task_id>(task),static_cast<uint32_t>(command)));}catch(const std::exception& e){error(env,e.what());}catch(...){error(env,"Native task control failed");}}
-JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nReplaceSource(JNIEnv* env,jclass,jlong id,jlong task,jbyteArray url,jobjectArray names,jobjectArray values){try{auto value=instance(id);auto source=bytes(env,url);HeaderInput headers(env,names,values);td_source_options options{sizeof(options),TD_ABI_VERSION,source.c_str(),headers.headers.data(),static_cast<uint32_t>(headers.headers.size()),0};checked(td_task_replace_source(value->engine,static_cast<td_task_id>(task),&options));}catch(const std::exception& e){error(env,e.what());}catch(...){error(env,"Source replacement failed");}}
+JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nReplaceSource(JNIEnv* env,jclass,jlong id,jlong task,jbyteArray url,jobjectArray names,jobjectArray values){try{auto value=instance(id);auto source=bytes(env,url);HeaderInput headers(env,names,values);td_source_options options{sizeof(options),TD_ABI_VERSION,source.c_str(),headers.headers.data(),static_cast<uint32_t>(headers.headers.size()),0,nullptr};checked(td_task_replace_source(value->engine,static_cast<td_task_id>(task),&options));}catch(const std::exception& e){error(env,e.what());}catch(...){error(env,"Source replacement failed");}}
 JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nForget(JNIEnv* env,jclass,jlong id,jlong task){try{auto value=instance(id);checked(td_task_forget(value->engine,static_cast<td_task_id>(task)));}catch(const std::exception& e){error(env,e.what());}catch(...){error(env,"Task retirement failed");}}
 JNIEXPORT jstring JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nCapabilities(JNIEnv* env,jclass){return env->NewStringUTF(td_engine_capabilities());}
 JNIEXPORT jlong JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nSubmitTorrent(JNIEnv* env,jclass,jlong id,jbyteArray source,jbyteArray destination,jbyteArray key,jint peers,jint seed,jintArray selection,jlong download,jlong upload){

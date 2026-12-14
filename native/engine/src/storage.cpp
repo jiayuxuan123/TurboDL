@@ -90,9 +90,22 @@ class Statement {
 public:
     Statement(sqlite3* db,const char* sql){if(sqlite3_prepare_v2(db,sql,-1,&s,nullptr)!=SQLITE_OK)throw std::runtime_error("Checkpoint statement failed");}
     ~Statement(){sqlite3_finalize(s);}
-    void text(int n,const std::string& v){if(sqlite3_bind_text(s,n,v.c_str(),-1,SQLITE_TRANSIENT)!=SQLITE_OK)throw std::runtime_error("Checkpoint bind failed");}
+    void text(int n,const std::string& v){if(sqlite3_bind_text(s,n,v.c_str(),static_cast<int>(v.size()),SQLITE_STATIC)!=SQLITE_OK)throw std::runtime_error("Checkpoint bind failed");}
     sqlite3_stmt* s=nullptr;
 };
+struct StmtReset {
+    sqlite3_stmt* s;
+    ~StmtReset(){if(s){sqlite3_reset(s);sqlite3_clear_bindings(s);}}
+};
+sqlite3_stmt* prepare_cached(sqlite3* db,const char* sql){
+    sqlite3_stmt* s=nullptr;
+    if(sqlite3_prepare_v2(db,sql,-1,&s,nullptr)!=SQLITE_OK)throw std::runtime_error("Checkpoint statement failed");
+    return s;
+}
+void bind_text_static(sqlite3_stmt* s,int n,const std::string& v){
+    if(sqlite3_bind_text(s,n,v.c_str(),static_cast<int>(v.size()),SQLITE_STATIC)!=SQLITE_OK)
+        throw std::runtime_error("Checkpoint bind failed");
+}
 }
 struct Sha256State::Impl {Digest digest;};
 Sha256State::Sha256State():impl_(std::make_unique<Impl>()){}
@@ -159,6 +172,19 @@ uint64_t target_size(const fs::path& path){
     return fs::file_size(path);
 #endif
 }
+uint64_t available_disk_space(const fs::path& path){
+    std::error_code ec;
+    auto probe=path;
+    while(!probe.empty() && !fs::exists(probe,ec)){
+        auto parent=probe.parent_path();
+        if(parent==probe)break;
+        probe=std::move(parent);
+    }
+    if(probe.empty())probe=fs::current_path(ec);
+    auto info=fs::space(probe,ec);
+    if(ec || info.available==static_cast<uintmax_t>(-1))return UINT64_MAX;
+    return static_cast<uint64_t>(info.available);
+}
 std::string sha256(std::string_view value){Digest d;d.update(value.data(),value.size());return finish(d);}
 std::string block_digest(std::string_view value){
     static constexpr char hex[]="0123456789abcdef";
@@ -176,7 +202,7 @@ std::string sha256_file(const fs::path& path,const std::function<bool()>& cancel
         FILE_ATTRIBUTE_NORMAL|FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
     if(file==INVALID_HANDLE_VALUE)throw std::runtime_error("Cannot open file for verification");
     try{
-        Digest d;std::vector<unsigned char> buffer(1024*1024);
+        Digest d;std::vector<unsigned char> buffer(256*1024);
         DWORD count=0;
         for(;;){
             if(!ReadFile(file,buffer.data(),static_cast<DWORD>(buffer.size()),&count,nullptr)){
@@ -196,7 +222,7 @@ std::string sha256_file(const fs::path& path,const std::function<bool()>& cancel
 #if defined(POSIX_FADV_SEQUENTIAL)
     (void)posix_fadvise(fileno(file),0,0,POSIX_FADV_SEQUENTIAL);
 #endif
-    try{Digest d;std::vector<unsigned char> buf(1024*1024);size_t n;while((n=std::fread(buf.data(),1,buf.size(),file))>0){if(cancelled && cancelled())throw std::runtime_error("Verification cancelled");d.update(buf.data(),n);}if(std::ferror(file))throw std::runtime_error("File verification read failed");auto result=finish(d);std::fclose(file);return result;}catch(...){std::fclose(file);throw;}
+    try{Digest d;std::vector<unsigned char> buf(256*1024);size_t n;while((n=std::fread(buf.data(),1,buf.size(),file))>0){if(cancelled && cancelled())throw std::runtime_error("Verification cancelled");d.update(buf.data(),n);}if(std::ferror(file))throw std::runtime_error("File verification read failed");auto result=finish(d);std::fclose(file);return result;}catch(...){std::fclose(file);throw;}
 #endif
 }
 FileLock::FileLock(const fs::path& path){
@@ -219,39 +245,69 @@ Journal::Journal(const fs::path& path){
     if(sqlite3_open_v2(utf8(path).c_str(),&db_,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_FULLMUTEX,nullptr)!=SQLITE_OK){if(db_)sqlite3_close(db_);db_=nullptr;throw std::runtime_error("Cannot open checkpoint database");}
     sqlite3_busy_timeout(db_,3000);
     try{Statement v(db_,"PRAGMA user_version");if(sqlite3_step(v.s)!=SQLITE_ROW || sqlite3_column_int(v.s,0)>1)throw std::runtime_error("Unsupported checkpoint version");}catch(...){sqlite3_close(db_);db_=nullptr;throw;}
-    const char* setup="PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-8192;CREATE TABLE IF NOT EXISTS task_checkpoints(stable_key TEXT PRIMARY KEY,target TEXT NOT NULL,etag TEXT NOT NULL,expected_sha256 TEXT NOT NULL,source_origin TEXT NOT NULL,durable INTEGER NOT NULL CHECK(durable>=0),total INTEGER NOT NULL);CREATE TABLE IF NOT EXISTS block_digests(stable_key TEXT NOT NULL,offset INTEGER NOT NULL,length INTEGER NOT NULL,sha256 TEXT NOT NULL,PRIMARY KEY(stable_key,offset));PRAGMA user_version=1;";
+    const char* setup="PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-512;PRAGMA mmap_size=0;CREATE TABLE IF NOT EXISTS task_checkpoints(stable_key TEXT PRIMARY KEY,target TEXT NOT NULL,etag TEXT NOT NULL,expected_sha256 TEXT NOT NULL,source_origin TEXT NOT NULL,durable INTEGER NOT NULL CHECK(durable>=0),total INTEGER NOT NULL);CREATE TABLE IF NOT EXISTS block_digests(stable_key TEXT NOT NULL,offset INTEGER NOT NULL,length INTEGER NOT NULL,sha256 TEXT NOT NULL,PRIMARY KEY(stable_key,offset));PRAGMA user_version=1;";
     if(sqlite3_exec(db_,setup,nullptr,nullptr,nullptr)!=SQLITE_OK){sqlite3_close(db_);db_=nullptr;throw std::runtime_error("Checkpoint initialization failed");}
+    try{
+        load_stmt_=prepare_cached(db_,"SELECT target,etag,expected_sha256,source_origin,durable,total FROM task_checkpoints WHERE stable_key=?");
+        upsert_task_stmt_=prepare_cached(db_,"INSERT INTO task_checkpoints(stable_key,target,etag,expected_sha256,source_origin,durable,total) VALUES(?,?,?,?,?,?,?) ON CONFLICT(stable_key) DO UPDATE SET target=excluded.target,etag=excluded.etag,expected_sha256=excluded.expected_sha256,source_origin=excluded.source_origin,durable=excluded.durable,total=excluded.total");
+        delete_block_stmt_=prepare_cached(db_,"DELETE FROM block_digests WHERE stable_key=? AND offset=?");
+        upsert_block_stmt_=prepare_cached(db_,"INSERT INTO block_digests(stable_key,offset,length,sha256) VALUES(?,?,?,?) ON CONFLICT(stable_key,offset) DO UPDATE SET length=excluded.length,sha256=excluded.sha256");
+        erase_blocks_stmt_=prepare_cached(db_,"DELETE FROM block_digests WHERE stable_key=?");
+        erase_task_stmt_=prepare_cached(db_,"DELETE FROM task_checkpoints WHERE stable_key=?");
+        select_blocks_stmt_=prepare_cached(db_,"SELECT offset,length,sha256 FROM block_digests WHERE stable_key=? ORDER BY offset");
+    }catch(...){
+        sqlite3_finalize(load_stmt_);sqlite3_finalize(upsert_task_stmt_);
+        sqlite3_finalize(delete_block_stmt_);sqlite3_finalize(upsert_block_stmt_);
+        sqlite3_finalize(erase_blocks_stmt_);sqlite3_finalize(erase_task_stmt_);
+        sqlite3_finalize(select_blocks_stmt_);
+        sqlite3_close(db_);db_=nullptr;throw;
+    }
 }
-Journal::~Journal(){if(db_)sqlite3_close(db_);}
+Journal::~Journal(){
+    sqlite3_finalize(load_stmt_);
+    sqlite3_finalize(upsert_task_stmt_);
+    sqlite3_finalize(delete_block_stmt_);
+    sqlite3_finalize(upsert_block_stmt_);
+    sqlite3_finalize(erase_blocks_stmt_);
+    sqlite3_finalize(erase_task_stmt_);
+    sqlite3_finalize(select_blocks_stmt_);
+    if(db_)sqlite3_close(db_);
+}
 std::optional<Saved> Journal::load(const std::string& key){
-    Statement q(db_,"SELECT target,etag,expected_sha256,source_origin,durable,total FROM task_checkpoints WHERE stable_key=?");q.text(1,key);int rc=sqlite3_step(q.s);if(rc==SQLITE_DONE)return std::nullopt;if(rc!=SQLITE_ROW)throw std::runtime_error("Checkpoint read failed");
-    auto text=[&](int n){const auto* p=sqlite3_column_text(q.s,n);return p?std::string(reinterpret_cast<const char*>(p)):std::string{};};
-    Saved v;v.target=text(0);v.etag=text(1);v.expected=text(2);v.source_origin=text(3);v.durable=static_cast<uint64_t>(sqlite3_column_int64(q.s,4));v.total=sqlite3_column_int64(q.s,5);return v;
+    StmtReset guard{load_stmt_};
+    bind_text_static(load_stmt_,1,key);
+    int rc=sqlite3_step(load_stmt_);if(rc==SQLITE_DONE)return std::nullopt;if(rc!=SQLITE_ROW)throw std::runtime_error("Checkpoint read failed");
+    auto text=[&](int n){const auto* p=sqlite3_column_text(load_stmt_,n);return p?std::string(reinterpret_cast<const char*>(p),static_cast<size_t>(sqlite3_column_bytes(load_stmt_,n))):std::string{};};
+    Saved v;v.target=text(0);v.etag=text(1);v.expected=text(2);v.source_origin=text(3);v.durable=static_cast<uint64_t>(sqlite3_column_int64(load_stmt_,4));v.total=sqlite3_column_int64(load_stmt_,5);return v;
 }
 void Journal::save(const std::string& key,const Saved& r,const std::vector<BlockDigest>& blocks,const std::vector<uint64_t>& discard){
     if(sqlite3_exec(db_,"BEGIN IMMEDIATE",nullptr,nullptr,nullptr)!=SQLITE_OK)throw std::runtime_error("Checkpoint transaction failed");
     try{
-    Statement q(db_,"INSERT INTO task_checkpoints(stable_key,target,etag,expected_sha256,source_origin,durable,total) VALUES(?,?,?,?,?,?,?) ON CONFLICT(stable_key) DO UPDATE SET target=excluded.target,etag=excluded.etag,expected_sha256=excluded.expected_sha256,source_origin=excluded.source_origin,durable=excluded.durable,total=excluded.total");
-    q.text(1,key);q.text(2,r.target);q.text(3,r.etag);q.text(4,r.expected);q.text(5,r.source_origin);sqlite3_bind_int64(q.s,6,static_cast<sqlite3_int64>(r.durable));sqlite3_bind_int64(q.s,7,r.total);if(sqlite3_step(q.s)!=SQLITE_DONE)throw std::runtime_error("Checkpoint commit failed");
+    {
+        StmtReset guard{upsert_task_stmt_};
+        bind_text_static(upsert_task_stmt_,1,key);bind_text_static(upsert_task_stmt_,2,r.target);bind_text_static(upsert_task_stmt_,3,r.etag);bind_text_static(upsert_task_stmt_,4,r.expected);bind_text_static(upsert_task_stmt_,5,r.source_origin);
+        sqlite3_bind_int64(upsert_task_stmt_,6,static_cast<sqlite3_int64>(r.durable));sqlite3_bind_int64(upsert_task_stmt_,7,r.total);
+        if(sqlite3_step(upsert_task_stmt_)!=SQLITE_DONE)throw std::runtime_error("Checkpoint commit failed");
+    }
     // Publish holes and the reduced byte count in the same transaction.
     if(!discard.empty()){
-        Statement drop(db_,"DELETE FROM block_digests WHERE stable_key=? AND offset=?");
-        drop.text(1,key);
+        StmtReset guard{delete_block_stmt_};
+        bind_text_static(delete_block_stmt_,1,key);
         for(auto offset:discard){
-            if(sqlite3_bind_int64(drop.s,2,static_cast<sqlite3_int64>(offset))!=SQLITE_OK ||
-               sqlite3_step(drop.s)!=SQLITE_DONE || sqlite3_changes(db_)!=1 || sqlite3_reset(drop.s)!=SQLITE_OK)
+            if(sqlite3_bind_int64(delete_block_stmt_,2,static_cast<sqlite3_int64>(offset))!=SQLITE_OK ||
+               sqlite3_step(delete_block_stmt_)!=SQLITE_DONE || sqlite3_changes(db_)!=1 || sqlite3_reset(delete_block_stmt_)!=SQLITE_OK)
                 throw std::runtime_error("Cannot invalidate damaged checkpoint block");
         }
     }
     if(!blocks.empty()){
-        Statement insert(db_,"INSERT INTO block_digests(stable_key,offset,length,sha256) VALUES(?,?,?,?) ON CONFLICT(stable_key,offset) DO UPDATE SET length=excluded.length,sha256=excluded.sha256");
-        insert.text(1,key);
+        StmtReset guard{upsert_block_stmt_};
+        bind_text_static(upsert_block_stmt_,1,key);
         for(const auto& block:blocks){
-            if(sqlite3_bind_int64(insert.s,2,static_cast<sqlite3_int64>(block.offset))!=SQLITE_OK ||
-               sqlite3_bind_int(insert.s,3,static_cast<int>(block.length))!=SQLITE_OK)
+            if(sqlite3_bind_int64(upsert_block_stmt_,2,static_cast<sqlite3_int64>(block.offset))!=SQLITE_OK ||
+               sqlite3_bind_int(upsert_block_stmt_,3,static_cast<int>(block.length))!=SQLITE_OK)
                 throw std::runtime_error("Checkpoint block bind failed");
-            insert.text(4,block.digest);
-            if(sqlite3_step(insert.s)!=SQLITE_DONE || sqlite3_reset(insert.s)!=SQLITE_OK)
+            bind_text_static(upsert_block_stmt_,4,block.digest);
+            if(sqlite3_step(upsert_block_stmt_)!=SQLITE_DONE || sqlite3_reset(upsert_block_stmt_)!=SQLITE_OK)
                 throw std::runtime_error("Checkpoint block commit failed");
         }
     }
@@ -261,16 +317,16 @@ void Journal::save(const std::string& key,const Saved& r,const std::vector<Block
 void Journal::erase(const std::string& key){
     if(sqlite3_exec(db_,"BEGIN IMMEDIATE",nullptr,nullptr,nullptr)!=SQLITE_OK)throw std::runtime_error("Checkpoint cleanup transaction failed");
     try{
-        Statement blocks(db_,"DELETE FROM block_digests WHERE stable_key=?");blocks.text(1,key);if(sqlite3_step(blocks.s)!=SQLITE_DONE)throw std::runtime_error("Checkpoint block cleanup failed");
-        Statement task(db_,"DELETE FROM task_checkpoints WHERE stable_key=?");task.text(1,key);if(sqlite3_step(task.s)!=SQLITE_DONE)throw std::runtime_error("Checkpoint cleanup failed");
+        {StmtReset guard{erase_blocks_stmt_};bind_text_static(erase_blocks_stmt_,1,key);if(sqlite3_step(erase_blocks_stmt_)!=SQLITE_DONE)throw std::runtime_error("Checkpoint block cleanup failed");}
+        {StmtReset guard{erase_task_stmt_};bind_text_static(erase_task_stmt_,1,key);if(sqlite3_step(erase_task_stmt_)!=SQLITE_DONE)throw std::runtime_error("Checkpoint cleanup failed");}
         if(sqlite3_exec(db_,"COMMIT",nullptr,nullptr,nullptr)!=SQLITE_OK)throw std::runtime_error("Checkpoint cleanup commit failed");
     }catch(...){sqlite3_exec(db_,"ROLLBACK",nullptr,nullptr,nullptr);throw;}
 }
 std::optional<Coverage> Journal::verified_coverage(const std::string& key,const fs::path& path,
     uint64_t durable,int64_t total,const std::function<bool()>& cancelled,std::vector<uint64_t>* damaged){
-    Statement q(db_,"SELECT offset,length,sha256 FROM block_digests WHERE stable_key=? ORDER BY offset");
-    q.text(1,key);
-    int rc=sqlite3_step(q.s);
+    StmtReset guard{select_blocks_stmt_};
+    bind_text_static(select_blocks_stmt_,1,key);
+    int rc=sqlite3_step(select_blocks_stmt_);
     if(rc!=SQLITE_ROW && rc!=SQLITE_DONE)throw std::runtime_error("Checkpoint block read failed");
     if(durable==0){
         if(rc==SQLITE_DONE)return Coverage{};
@@ -286,14 +342,14 @@ std::optional<Coverage> Journal::verified_coverage(const std::string& key,const 
     uint64_t begin=0,end=0,sum=0;
     do{
         if(cancelled())throw std::runtime_error("Checkpoint verification cancelled");
-        if(sqlite3_column_type(q.s,0)!=SQLITE_INTEGER || sqlite3_column_type(q.s,1)!=SQLITE_INTEGER)return std::nullopt;
-        const auto offset=static_cast<uint64_t>(sqlite3_column_int64(q.s,0));
-        const auto length=static_cast<uint64_t>(sqlite3_column_int64(q.s,1));
+        if(sqlite3_column_type(select_blocks_stmt_,0)!=SQLITE_INTEGER || sqlite3_column_type(select_blocks_stmt_,1)!=SQLITE_INTEGER)return std::nullopt;
+        const auto offset=static_cast<uint64_t>(sqlite3_column_int64(select_blocks_stmt_,0));
+        const auto length=static_cast<uint64_t>(sqlite3_column_int64(select_blocks_stmt_,1));
         if(length==0 || length>max_block_bytes || length>durable-sum ||
            offset<end || offset>limit || length>limit-offset)return std::nullopt;
-        const auto* digest=sqlite3_column_text(q.s,2);
+        const auto* digest=sqlite3_column_text(select_blocks_stmt_,2);
         if(!digest)return std::nullopt;
-        std::string_view expected(reinterpret_cast<const char*>(digest),sqlite3_column_bytes(q.s,2));
+        std::string_view expected(reinterpret_cast<const char*>(digest),sqlite3_column_bytes(select_blocks_stmt_,2));
         if(offset!=end){
             coverage.add(begin,end);
             seek_target(file.get(),offset);
@@ -311,7 +367,7 @@ std::optional<Coverage> Journal::verified_coverage(const std::string& key,const 
         }
         end=offset+length;
         sum+=length;
-    }while((rc=sqlite3_step(q.s))==SQLITE_ROW);
+    }while((rc=sqlite3_step(select_blocks_stmt_))==SQLITE_ROW);
     if(rc!=SQLITE_DONE)throw std::runtime_error("Checkpoint block read failed");
     if(sum!=durable)return std::nullopt;
     coverage.add(begin,end);

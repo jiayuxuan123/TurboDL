@@ -27,6 +27,7 @@ public:
     long next_timer(long maximum_ms);
     bool receive(uint64_t bytes);
     void set_speed(uint64_t owner,uint64_t bytes_per_second);
+    void set_max_tasks(uint64_t owner,uint32_t tasks);
     bool speed_limited();
     uint64_t register_external_transfer();
     void unregister_external_transfer(uint64_t id);

@@ -153,7 +153,7 @@ private:
                 r.ready=target_size(root/"product.mp4")==r.product.size && sha256_file(root/"product.mp4",[&]{return stop->load();})==r.product.sha256;
             }
             return r;
-        },[this](Initialized r){state_=std::move(r.state);root_lock_=std::move(r.root_lock);target_lock_=std::move(r.target_lock);stored_=std::move(r.stored);resumed_=r.resumed;product_=std::move(r.product);published_=r.published;ready_product_=r.ready;initialized_=true;nodes_.push_back({"root",options_.url,"auto"});});
+        },[this](Initialized r){state_=std::move(r.state);root_lock_=std::move(r.root_lock);target_lock_=std::move(r.target_lock);stored_=std::move(r.stored);resumed_=r.resumed;product_=std::move(r.product);published_=r.published;ready_product_=r.ready;initialized_=true;Node root{};root.id="root";root.url=options_.url;root.role="auto";nodes_.push_back(std::move(root));});
     }
     std::vector<uint64_t> children()const{
         std::vector<uint64_t> ids;for(const auto& n:nodes_)if(n.child)ids.push_back(n.child);for(const auto& u:units_)if(u.child)ids.push_back(u.child);return ids;
@@ -203,7 +203,7 @@ private:
         if(pending_!=4){view_.error=0;view_.message[0]=0;}release();
     }
     void release(){state_.reset();root_lock_.reset();target_lock_.reset();}
-    size_t track(const std::string& name){for(size_t i=0;i<tracks_.size();++i)if(tracks_[i].name==name)return i;tracks_.push_back(Track{name});tracks_.back().allow_resume_gap=resumed_;return tracks_.size()-1;}
+    size_t track(const std::string& name){for(size_t i=0;i<tracks_.size();++i)if(tracks_[i].name==name)return i;Track t{};t.name=name;t.allow_resume_gap=resumed_;tracks_.push_back(std::move(t));return tracks_.size()-1;}
     size_t unit(const std::string& url,const std::optional<MediaByteRange>& range,const std::optional<HlsKey>& key,const std::string& key_scope,bool is_key=false){
         std::optional<size_t> key_index;
         if(key)key_index=unit(key->url,std::nullopt,std::nullopt,key_scope+":"+std::to_string(key->generation),true);

@@ -229,6 +229,10 @@ TD_API int32_t td_engine_destroy(td_engine*);
 /* Notify after a new default route is available. Coalesced on the reactor. */
 TD_API int32_t td_engine_network_changed(td_engine*);
 TD_API int32_t td_engine_set_speed_limit(td_engine*, uint64_t bytes_per_second);
+/* Dynamically update the active task concurrency limit (1..64) without restarting active transfers. */
+TD_API int32_t td_engine_set_max_active_tasks(td_engine*, uint32_t max_active_tasks);
+/* Dynamically set or clear (0) a per-task download speed limit in bytes/sec on an existing task. */
+TD_API int32_t td_task_set_speed_limit(td_engine*, td_task_id, uint64_t bytes_per_second);
 /* Caller supplies an HTTP(S) URL in the options. Validate the file against
  * an ED2K link before completion. Embedded peer addresses are never dialed. */
 TD_API int32_t td_ed2k_http_submit(td_engine*, const char* link, const td_task_options*, td_task_id* out);
