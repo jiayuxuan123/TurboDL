@@ -8,8 +8,11 @@ namespace td {
 // More than one round of work lets fast peers take a larger share, while the
 // startup term amortizes Range overhead on high-latency links.
 inline uint64_t range_span(uint64_t total, uint64_t remaining, uint32_t slots,
-                           double bytes_per_second, double startup_seconds, uint32_t idle=0) {
-    constexpr uint64_t min_span = 64 * 1024, max_span = 32 * 1024 * 1024;
+                           double bytes_per_second, double startup_seconds, uint32_t idle=0,
+                           uint64_t max_span_limit = 32ULL * 1024 * 1024) {
+    constexpr uint64_t min_span = 64 * 1024;
+    const uint64_t max_span = std::clamp<uint64_t>(
+        max_span_limit ? max_span_limit : (32ULL * 1024 * 1024), min_span, 64ULL * 1024 * 1024);
     if (slots <= 1) return total;
     const auto workers = idle ? idle : slots;
     auto fair = (remaining + workers - 1) / workers;
@@ -20,7 +23,7 @@ inline uint64_t range_span(uint64_t total, uint64_t remaining, uint32_t slots,
     const double seconds = std::clamp(8 * startup_seconds, 1.25, 5.0);
     const auto target = static_cast<uint64_t>(std::min<double>(max_span, bytes_per_second * seconds));
     // No request storm when very slow peers share a constrained link.
-    const auto span = std::min(std::max<uint64_t>(target, 512 * 1024), fair);
+    const auto span = std::min(std::max<uint64_t>(target, std::min<uint64_t>(512 * 1024, max_span)), fair);
     return std::clamp((span + min_span - 1) / min_span * min_span, min_span, max_span);
 }
 
@@ -61,11 +64,12 @@ inline uint64_t discovery_span(uint32_t connections,uint64_t window,uint64_t unl
 }
 
 inline uint64_t next_span(uint64_t total,uint64_t occupied,uint32_t ceiling,uint32_t active,
-                          const SourceEstimate* sample,SourceEstimate::Clock::time_point now){
+                          const SourceEstimate* sample,SourceEstimate::Clock::time_point now,
+                          uint64_t max_span_limit = 32ULL * 1024 * 1024){
     const auto remaining=total-std::min(total,occupied);
     const auto idle=ceiling>active?ceiling-active:0u;
-    if(!sample || !sample->fresh(now))return range_span(total,remaining,ceiling,0,0,idle);
-    return range_span(total,remaining,ceiling,sample->bytes_per_second,sample->startup_seconds,idle);
+    if(!sample || !sample->fresh(now))return range_span(total,remaining,ceiling,0,0,idle,max_span_limit);
+    return range_span(total,remaining,ceiling,sample->bytes_per_second,sample->startup_seconds,idle,max_span_limit);
 }
 
 class AdaptiveSlots {
@@ -78,13 +82,15 @@ class AdaptiveSlots {
 public:
     uint32_t update(Clock::time_point now, uint32_t cap, uint64_t bytes,
                     uint32_t active, uint32_t blocked,
-                    uint32_t streaming = UINT32_MAX, double startup_seconds = 0.0) {
+                    uint32_t streaming = UINT32_MAX, double startup_seconds = 0.0,
+                    bool slow_start = true, bool adaptive_throughput = true) {
         using namespace std::chrono_literals;
+        if (!slow_start && !adaptive_throughput) return cap;
         if (!target_ || bytes < bytes_) {
-            target_ = std::min(cap, std::clamp(cap / 2, 4u, 16u));
+            target_ = slow_start ? std::min(cap, std::clamp(cap / 2, 4u, 16u)) : cap;
             since_ = now;
             bytes_ = bytes;
-            warming_ = streaming != UINT32_MAX;
+            warming_ = slow_start && streaming != UINT32_MAX;
             ramp_at_ = now;
         }
         target_ = std::min(target_, cap);
@@ -125,9 +131,22 @@ public:
         }
         pressure_ = 0;
         if (delta < 65536 || active + 1 < target_) return target_;
+        if (!adaptive_throughput) {
+            // Pure slow-start: ramp smoothly to cap without throttling back down on rate jitter.
+            if (target_ < cap) {
+                previous_ = target_;
+                const uint32_t step = std::max(1u, target_ / 2);
+                target_ = std::min(cap, target_ + step);
+                if (streaming != UINT32_MAX && target_ > previous_) {
+                    warming_ = true;
+                    ramp_at_ = now;
+                }
+            }
+            return target_;
+        }
         double rate = delta / elapsed;
         if (previous_rate_ > 0 && rate < previous_rate_ * 1.06) {
-            target_ = std::min(target_, previous_);
+            target_ = std::min(target_, previous_ ? previous_ : std::max(1u, target_ - std::max(1u, target_ / 4)));
             hold_ = now + (rate < previous_rate_ * .88 ? 5s : 3s);
             previous_rate_ = 0; // re-learn after a route or bandwidth change
         } else if (target_ < cap) {
@@ -140,7 +159,11 @@ public:
                 warming_ = true;
                 ramp_at_ = now;
             }
-        } else previous_rate_ = 0;
+        } else {
+            // Started at cap (adaptive-only): remember baseline so severe throughput drops can step down.
+            previous_ = std::max(1u, target_ - std::max(1u, target_ / 4));
+            previous_rate_ = rate;
+        }
         return target_;
     }
 };

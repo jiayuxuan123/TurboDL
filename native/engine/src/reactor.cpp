@@ -182,7 +182,7 @@ struct Task {
         return true;
     }
     bool restart_unverifiable=false,internal=false,media=false,insecure_tls=false;
-    bool has_proxy=false,skip_final_hash=false,auto_concurrency=false,dynamic_split=true,tail_assist=true;
+    bool has_proxy=false,skip_final_hash=false,auto_concurrency=false,slow_start=false,dynamic_split=true,tail_assist=true;
     uint16_t proxy_port=0;
     td::AdaptiveSlots adaptive;
     std::optional<td::ed2k::Ed2kFileLink> ed2k;
@@ -803,6 +803,10 @@ struct td_engine {
             }
             if(r.retry_ms>30000 || source.rate_limit_attempts>t.retry_count){
                 if(alternative())source.disabled=true;
+                else if(r.retry_ms>0){
+                    const uint64_t wait_sec=(r.retry_ms+999)/1000;
+                    fail(t,TD_ERROR_RATE_LIMITED,"Source rate limited (retry_after="+std::to_string(wait_sec)+"s); saved bytes retained");
+                }
                 else fail(t,TD_ERROR_RATE_LIMITED,"Source rate limited; saved bytes retained");
             }
             return;
@@ -1232,7 +1236,7 @@ struct td_engine {
         if(t.sources.size()==1 && t.sources.front().rate_limit_ceiling)ceiling=std::min(ceiling,t.sources.front().rate_limit_ceiling);
         if(t.sources.size()==1)ceiling=std::min(ceiling,t.host_limit);
         const uint32_t max_ceiling=ceiling;
-        if(ceiling>2 && t.auto_concurrency && !td::process_resources().speed_limited()){
+        if(ceiling>2 && (t.auto_concurrency || t.slow_start) && !td::process_resources().speed_limited()){
             uint32_t blocked=0,streaming=0;
             double startup_sum=0.0;
             uint32_t startup_n=0;
@@ -1248,7 +1252,7 @@ struct td_engine {
             if(startup_sec<=0.0 && t.sources.size()==1 && !t.speeds.empty())startup_sec=t.speeds.begin()->second.startup_seconds;
             ceiling=t.adaptive.update(Clock::now(),ceiling,live_bytes(t),
                                       static_cast<uint32_t>(t.requests.size()),blocked,
-                                      streaming,startup_sec);
+                                      streaming,startup_sec,t.slow_start,t.auto_concurrency);
         }
         if(t.stats.concurrency_target!=ceiling || (!t.etag.empty() && t.stats.identity==TD_UNVERIFIED)){
             std::lock_guard guard(t.mutex);
@@ -1274,12 +1278,13 @@ struct td_engine {
                     request_window=std::max<uint64_t>(65536ULL,t.window);
                 }else{
                     const auto* sample=t.sources.size()==1 && !t.speeds.empty()?&t.speeds.begin()->second:nullptr;
+                    const uint64_t span_cap=t.window>=1024ULL*1024?std::min<uint64_t>(t.window,64ULL*1024*1024):32ULL*1024*1024;
                     request_window=td::next_span(total,occupied.bytes(),ceiling,
-                                                 static_cast<uint32_t>(t.requests.size()),sample,now);
-                    if(t.auto_concurrency && ceiling<max_ceiling && (!sample || !sample->fresh(now))){
+                                                 static_cast<uint32_t>(t.requests.size()),sample,now,span_cap);
+                    if((t.auto_concurrency || t.slow_start) && ceiling<max_ceiling && (!sample || !sample->fresh(now))){
                         const uint64_t cap_share=std::clamp<uint64_t>((total+max_ceiling-1)/max_ceiling,512ULL*1024,4ULL*1024*1024);
                         const uint64_t aligned=((cap_share+65535ULL)/65536ULL)*65536ULL;
-                        request_window=std::min(request_window,aligned);
+                        request_window=std::min(request_window,std::min(aligned,span_cap));
                     }
                 }
             }
@@ -1476,7 +1481,9 @@ static int32_t submit_task(td_engine* e,const td_task_options* o,td_task_id* out
     if(!e || !o || !out || o->struct_size<offsetof(td_task_options,network) || o->abi_version!=TD_ABI_VERSION || !o->url || !o->destination || !*o->destination || !o->stable_key || !*o->stable_key || o->connections<1 || o->connections>512 || o->request_window_bytes<8192 || o->request_window_bytes>67108864 || o->header_count>64 || (o->header_count && !o->headers))return TD_INVALID;
     try{
         if(!url_ok(o->url))return TD_UNSUPPORTED;
-        auto t=std::make_shared<Task>();t->url=o->url;t->target=td::logical_path(td::canonical_target(path_of(o->destination)));t->key=td::sha256(o->stable_key);t->expected=o->expected_sha256?lower(o->expected_sha256):"";
+        auto t=std::make_shared<Task>();t->url=o->url;
+        try{t->target=td::logical_path(td::canonical_target(path_of(o->destination)));}catch(const std::exception&){return TD_IO_ERROR;}
+        t->key=td::sha256(o->stable_key);t->expected=o->expected_sha256?lower(o->expected_sha256):"";
         if(!t->expected.empty() && (t->expected.size()!=64 || t->expected.find_first_not_of("0123456789abcdef")!=std::string::npos))return TD_INVALID;
         t->headers=copy_headers(o->headers,o->header_count);
         t->authentication_origin=origin(t->url);
@@ -1496,12 +1503,13 @@ static int32_t submit_task(td_engine* e,const td_task_options* o,td_task_id* out
         }
         if(o->struct_size>=offsetof(td_task_options,transfer_flags) && o->expected_size){if(*o->expected_size<0)return TD_INVALID;t->expected_length=*o->expected_size;}
         if(o->struct_size>=sizeof(td_task_options)){
-            constexpr uint32_t valid_flags=TD_TRANSFER_WHOLE_FILE|TD_TRANSFER_RESTART_UNVERIFIABLE_CACHE|TD_TRANSFER_SKIP_FINAL_HASH|TD_TRANSFER_AUTO_CONCURRENCY|TD_TRANSFER_DISABLE_DYNAMIC_SPLIT|TD_TRANSFER_DISABLE_TAIL_ASSIST;
+            constexpr uint32_t valid_flags=TD_TRANSFER_WHOLE_FILE|TD_TRANSFER_RESTART_UNVERIFIABLE_CACHE|TD_TRANSFER_SKIP_FINAL_HASH|TD_TRANSFER_AUTO_CONCURRENCY|TD_TRANSFER_DISABLE_DYNAMIC_SPLIT|TD_TRANSFER_DISABLE_TAIL_ASSIST|TD_TRANSFER_SLOW_START;
             if(o->transfer_flags&~valid_flags)return TD_INVALID;
             t->whole_file=(o->transfer_flags&TD_TRANSFER_WHOLE_FILE)!=0;
             t->restart_unverifiable=(o->transfer_flags&TD_TRANSFER_RESTART_UNVERIFIABLE_CACHE)!=0;
             t->skip_final_hash=(o->transfer_flags&TD_TRANSFER_SKIP_FINAL_HASH)!=0;
             t->auto_concurrency=(o->transfer_flags&TD_TRANSFER_AUTO_CONCURRENCY)!=0;
+            t->slow_start=(o->transfer_flags&TD_TRANSFER_SLOW_START)!=0;
             t->dynamic_split=(o->transfer_flags&TD_TRANSFER_DISABLE_DYNAMIC_SPLIT)==0;
             t->tail_assist=(o->transfer_flags&TD_TRANSFER_DISABLE_TAIL_ASSIST)==0;
             if(t->whole_file && t->source_length>=0)return TD_INVALID;

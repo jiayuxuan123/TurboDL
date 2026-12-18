@@ -131,21 +131,26 @@ fs::path native_path(const fs::path& path){
 fs::path canonical_target(const fs::path& path){
 #ifdef _WIN32
     auto candidate=native_path(path);std::vector<fs::path> missing;
+    auto rebuild=[&](fs::path base){
+        for(auto it=missing.rbegin();it!=missing.rend();++it)base/=*it;
+        return base;
+    };
     while(true){
         auto file=CreateFileW(candidate.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
         if(file!=INVALID_HANDLE_VALUE){
             auto required=GetFinalPathNameByHandleW(file,nullptr,0,FILE_NAME_NORMALIZED);
-            if(!required){CloseHandle(file);throw std::runtime_error("Cannot canonicalize target path");}
+            if(!required){CloseHandle(file);return rebuild(candidate);}
             std::wstring name(required,L'\0');auto length=GetFinalPathNameByHandleW(file,name.data(),required,FILE_NAME_NORMALIZED);CloseHandle(file);
-            if(!length || length>=required)throw std::runtime_error("Cannot canonicalize target path");
-            name.resize(length);auto result=fs::path(name);
-            for(auto it=missing.rbegin();it!=missing.rend();++it)result/=*it;
-            return result;
+            if(!length || length>=required)return rebuild(candidate);
+            name.resize(length);return rebuild(fs::path(name));
         }
         auto error=GetLastError();
+        if(error==ERROR_SHARING_VIOLATION || error==ERROR_ACCESS_DENIED || error==ERROR_LOCK_VIOLATION){
+            return rebuild(candidate);
+        }
         if(error!=ERROR_FILE_NOT_FOUND && error!=ERROR_PATH_NOT_FOUND)throw std::runtime_error("Cannot inspect target path");
         auto parent=candidate.parent_path();
-        if(parent==candidate || parent.empty())throw std::runtime_error("Cannot resolve target parent");
+        if(parent==candidate || parent.empty())return rebuild(candidate);
         missing.push_back(candidate.filename());candidate=std::move(parent);
     }
 #else

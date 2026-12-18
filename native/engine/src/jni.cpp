@@ -52,7 +52,10 @@ struct TransferInput {
         const uint32_t http_ver=static_cast<uint32_t>(http)&0xFFu;
         const uint32_t net_flags=(static_cast<uint32_t>(http)&0x100u)?TD_NET_INSECURE_TLS:0u;
         const uint32_t xfer_flags=((static_cast<uint32_t>(http)&0x200u)?TD_TRANSFER_SKIP_FINAL_HASH:0u)
-            | ((static_cast<uint32_t>(http)&0x400u)?TD_TRANSFER_AUTO_CONCURRENCY:0u);
+            | ((static_cast<uint32_t>(http)&0x400u)?TD_TRANSFER_AUTO_CONCURRENCY:0u)
+            | ((static_cast<uint32_t>(http)&0x800u)?TD_TRANSFER_SLOW_START:0u)
+            | ((static_cast<uint32_t>(http)&0x1000u)?TD_TRANSFER_DISABLE_DYNAMIC_SPLIT:0u)
+            | ((static_cast<uint32_t>(http)&0x2000u)?TD_TRANSFER_DISABLE_TAIL_ASSIST:0u);
         transport={sizeof(transport),TD_ABI_VERSION,network[0].c_str(),network[1].c_str(),
                    network[2].c_str(),network[3].c_str(),network[4].c_str(),network[5].c_str(),
                    network[6].c_str(),network[7].c_str(),http_ver,net_flags};

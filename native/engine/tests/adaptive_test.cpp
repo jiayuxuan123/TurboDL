@@ -33,6 +33,10 @@ int main(){
     CHECK(span512*511 >= 64*mib-64*1024 && span512*510 < 64*mib-64*1024);
     CHECK(td::next_span(total,0,8,3,&path,now+31s)<32*mib);
     CHECK(td::next_span(total,0,8,3,&path,now+51s)==32*mib);
+    // YG-2.8.14-020: dynamic split must honor caller's max_span_limit (1..64 MiB)
+    CHECK(range_span(total,total,8,100*mib,0.1,0,4*mib)==4*mib);
+    CHECK(td::next_span(total,0,8,3,&path,now+51s,4*mib)==4*mib);
+    CHECK(td::next_span(total,0,8,3,&path,now+51s,64*mib)==64*mib);
     td::AdaptiveSlots slots;
     CHECK(slots.update(now,3,0,1,0)==3);
     slots={};
@@ -44,6 +48,17 @@ int main(){
     CHECK(slots.update(now+9s,64,92*mib,24,15)==24);
     CHECK(slots.update(now+10s,64,102*mib,24,15)==18);
     CHECK(slots.update(now+11s,3,112*mib,18,0)==3);
+    // YG-2.8.14-019: Pure slow-start ramps to cap without throttling back down on flat throughput
+    td::AdaptiveSlots slowOnly;
+    CHECK(slowOnly.update(now,32,0,1,0,UINT32_MAX,0.0,true,false)==16);
+    CHECK(slowOnly.update(now+1s,32,10*mib,16,0,UINT32_MAX,0.0,true,false)==24);
+    CHECK(slowOnly.update(now+2s,32,18*mib,24,0,UINT32_MAX,0.0,true,false)==32);
+    CHECK(slowOnly.update(now+3s,32,25*mib,32,0,UINT32_MAX,0.0,true,false)==32);
+    // YG-2.8.14-019: Pure throughput-adaptive starts at full cap (no slow-start) and scales down if rate drops
+    td::AdaptiveSlots adaptOnly;
+    CHECK(adaptOnly.update(now,32,0,1,0,UINT32_MAX,0.0,false,true)==32);
+    CHECK(adaptOnly.update(now+1s,32,20*mib,32,0,UINT32_MAX,0.0,false,true)==32);
+    CHECK(adaptOnly.update(now+2s,32,30*mib,32,0,UINT32_MAX,0.0,false,true)==24);
     // High-TTFB per-connection throttled link: wait for new sockets to warm up,
     // double on linear throughput scaling, and recover if active > target after hold.
     td::AdaptiveSlots wan;
