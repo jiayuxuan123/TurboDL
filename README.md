@@ -1,6 +1,6 @@
 # TurboDL
 
-当前维护版本 **0.6.0**。本版将共享 C++20 原生内核升级为双通道异步 I/O 架构，内置自适应 BDP 爬坡并发与原生损坏/中断文件就地修复（`tdl-vnext repair`），并修复本地代理路由拦截问题（实测真实公网大文件提速 2.6×）。云取 2.8.8 的 Windows 和 Android 共用同一版逐字节一致内核。详见 [0.6.0 更新日志](engineering/maintenance/RELEASE-0.6.0.md) 和 [0.5.0.12 历史记录](engineering/maintenance/RELEASE-0.5.0.12.md)。
+当前维护版本 **0.6.3**（同步 **云取 YunGet 2.8.15** 共享内核，Windows x64 与 Android 四架构逐字节一致）。共享 C++20 原生内核集成双通道异步 I/O 架构、独立解耦的慢启动与吞吐自适应并发、动态分片上限严格约束、慢连接尾段接管、原生损坏/中断文件就地局部修复（`td_repair_file` / `tdl-vnext repair`）、Windows 路径规范化与 SHA-256 兼容加固，以及 `td_last_error` 诊断接口。历史记录见 [0.6.0 更新日志](engineering/maintenance/RELEASE-0.6.0.md) 和 [0.5.0.12 历史记录](engineering/maintenance/RELEASE-0.5.0.12.md)。
 
 > High-performance multi-threaded download engine SDK — pure Kotlin/JVM core with zero Android or plugin dependencies, paired with a shared C++20 native core (`turbodl_engine.dll` / Android 4-ABI `libturbodl_engine.so`) and cross-compiled Zig launchers.
 
@@ -117,7 +117,7 @@ Each fix is covered by a regression test (`RegressionFixesTest.kt`) plus two end
 ## Quick start
 
 在 Android 或 Kotlin/JVM 项目中接入 HTTP 下载，只需引入 `turbodl-core`。
-检出要使用的版本（例如 `v0.6.0`），用 JDK 17 或更新版本运行以下命令，把 SDK 安装到本机 Maven 仓库。Windows 下使用 `gradlew.bat`。
+检出要使用的版本（例如 `v0.6.3`），用 JDK 17 或更新版本运行以下命令，把 SDK 安装到本机 Maven 仓库。Windows 下使用 `gradlew.bat`。
 
 ```sh
 ./gradlew :turbodl-core:publishToMavenLocal
@@ -127,7 +127,7 @@ Each fix is covered by a regression test (`RegressionFixesTest.kt`) plus two end
 
 ```kotlin
 dependencies {
-    implementation("dev.turbodl:turbodl-core:0.6.0")
+    implementation("dev.turbodl:turbodl-core:0.6.3")
 }
 ```
 
@@ -305,7 +305,7 @@ Unit tests use an embedded HTTP(Range) server and cover: multi-threaded byte-lev
 
 - `turbodl-core`: the download engine SDK (the published library, usable standalone, no plugin-framework dependency).
 - `turbodl-native`: JVM/Android bridge bindings for the shared C++20 native core (`turbodl_engine`).
-- `native/engine` + `native/launcher`: shared C++20 download engine (Windows x64 DLL & Android 4-ABI `.so`, shared with YunGet 2.8.3) and cross-compiled Zig launchers (Windows, Linux, macOS).
+- `native/engine` + `native/launcher`: shared C++20 download engine (Windows x64 DLL & Android 4-ABI `.so`, shared with YunGet 2.8.15) and cross-compiled Zig launchers (Windows, Linux, macOS).
 - `turbodl-cli`: standalone command-line tool (`fatJar`) with batch mode and NDJSON event output.
 - `turbo-plugin-runtime`: **optional** plugin runtime kernel (lifecycle / disposer / event bus / service registry / extension points / version handshake / diagnostics). core does not depend on it; when not included, core works as usual.
 - `turbo-plugin-bootstrap`: **optional** bootstrap module for one-click wiring of base plugins (Kotlin loader + HTTP backend); not a mandatory dependency.
@@ -359,6 +359,12 @@ runtime is never closed while its JavaScript is still running. See
 TurboDL's design draws on the ideas of the following open-source projects (ideas only, **no source copied**), with thanks:
 [aria2](https://github.com/aria2/aria2), [Xtreme Download Manager](https://github.com/subhra74/xdm), [axel](https://github.com/axel-download-accelerator/axel), [Persepolis](https://github.com/persepolisdm/persepolis), [Motrix](https://github.com/agalwood/Motrix), [ab-download-manager](https://github.com/amir1376/ab-download-manager).
 
+AI collaboration acknowledgements: maintained in collaboration with **DeepSeek**, **ChatGPT**, and **Gemini**.
+
 ## License
 
-[MIT License](LICENSE), with "plugin-ecosystem supplemental terms" (clarifying that plugins are independent works, may be licensed freely, and are not considered derivative works merely by interacting through public APIs / extension points).
+[MIT License](LICENSE), with supplemental terms covering:
+1. **Plugin ecosystem** — clarifying that plugins are independent works, may be licensed freely, and are not considered derivative works merely by interacting through public APIs / extension points.
+2. **AI tooling & contribution policy (Clause 5)** — welcoming human contributions and approved collaboration tools (DeepSeek, ChatGPT, Gemini) while explicitly declining participation, code generation, review, refactoring, or contributions from Anthropic Claude, Claude Code, or Claude-based agents. This governs repository contribution admission only and does **not** restrict downstream users under the MIT License.
+
+See [LICENSE](LICENSE), [docs/legal/TERMS.md](docs/legal/TERMS.md), and [CLAUDE.md](CLAUDE.md) for details.

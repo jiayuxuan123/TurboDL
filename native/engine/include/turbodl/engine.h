@@ -296,6 +296,8 @@ TD_API int32_t td_repair_file(const td_repair_options* options, td_repair_result
 /* Process-wide admissions, not a claim to measure OS sockets or total RSS. */
 TD_API int32_t td_engine_resources(td_resource_snapshot* out);
 TD_API int32_t td_task_http_metrics(td_engine*, td_task_id, td_http_metrics* out);
+/* Returns the last thread-local diagnostic message from a failed engine call, or "". */
+TD_API const char* td_last_error(void);
 #ifdef __cplusplus
 }
 #endif

@@ -34,6 +34,9 @@
 
 namespace {
 using Clock=std::chrono::steady_clock;
+thread_local std::string g_last_error;
+inline void clear_last_error(){g_last_error.clear();}
+inline void set_last_error(std::string_view msg){g_last_error.assign(msg.data(),msg.size());}
 using Headers=std::vector<std::pair<std::string,std::string>>;
 constexpr uint64_t max_offset=static_cast<uint64_t>(INT64_MAX);
 std::string allowed_protocols(){
@@ -1478,11 +1481,12 @@ int32_t td_task_set_speed_limit(td_engine* e,td_task_id id,uint64_t speed){
     return curl_multi_wakeup(e->multi)==CURLM_OK?TD_OK:TD_INTERNAL;
 }
 static int32_t submit_task(td_engine* e,const td_task_options* o,td_task_id* out,const td::MediaOptions* media,bool internal,const char* ed2k_link){
-    if(!e || !o || !out || o->struct_size<offsetof(td_task_options,network) || o->abi_version!=TD_ABI_VERSION || !o->url || !o->destination || !*o->destination || !o->stable_key || !*o->stable_key || o->connections<1 || o->connections>512 || o->request_window_bytes<8192 || o->request_window_bytes>67108864 || o->header_count>64 || (o->header_count && !o->headers))return TD_INVALID;
+    clear_last_error();
+    if(!e || !o || !out || o->struct_size<offsetof(td_task_options,network) || o->abi_version!=TD_ABI_VERSION || !o->url || !o->destination || !*o->destination || !o->stable_key || !*o->stable_key || o->connections<1 || o->connections>512 || o->request_window_bytes<8192 || o->request_window_bytes>67108864 || o->header_count>64 || (o->header_count && !o->headers)){set_last_error("invalid task options");return TD_INVALID;}
     try{
-        if(!url_ok(o->url))return TD_UNSUPPORTED;
+        if(!url_ok(o->url)){set_last_error("unsupported or malformed url");return TD_UNSUPPORTED;}
         auto t=std::make_shared<Task>();t->url=o->url;
-        try{t->target=td::logical_path(td::canonical_target(path_of(o->destination)));}catch(const std::exception&){return TD_IO_ERROR;}
+        try{t->target=td::logical_path(td::canonical_target(path_of(o->destination)));}catch(const std::exception& ex){set_last_error(std::string("canonical_target: ")+ex.what());return TD_IO_ERROR;}
         t->key=td::sha256(o->stable_key);t->expected=o->expected_sha256?lower(o->expected_sha256):"";
         if(!t->expected.empty() && (t->expected.size()!=64 || t->expected.find_first_not_of("0123456789abcdef")!=std::string::npos))return TD_INVALID;
         t->headers=copy_headers(o->headers,o->header_count);
@@ -1537,7 +1541,7 @@ static int32_t submit_task(td_engine* e,const td_task_options* o,td_task_id* out
         std::lock_guard lock(e->mutex);if(e->tasks.size()>=128 || e->events.size()>1900)return TD_BUSY;
         for(auto& [id,old]:e->tasks){(void)id;std::lock_guard task_lock(old->mutex);if(!terminal(old->view.state) && (old->key==t->key || old->target==t->target))return TD_BUSY;}
         t->id=++e->next_id;t->view.struct_size=sizeof(td_snapshot);t->view.abi_version=TD_ABI_VERSION;t->view.task_id=t->id;t->view.generation=1;t->view.total_bytes=-1;e->tasks[t->id]=t;*out=t->id;curl_multi_wakeup(e->multi);return TD_OK;
-    }catch(const std::invalid_argument&){return TD_INVALID;}catch(...){return TD_INTERNAL;}
+    }catch(const std::invalid_argument& ex){set_last_error(ex.what());return TD_INVALID;}catch(const std::exception& ex){set_last_error(ex.what());return TD_INTERNAL;}catch(...){set_last_error("unknown C++ exception in submit_task");return TD_INTERNAL;}
 }
 int32_t td_ed2k_http_submit(td_engine* e,const char* link,const td_task_options* o,td_task_id* out){
     if(!link || !*link)return TD_INVALID;
@@ -1634,5 +1638,8 @@ int32_t td_engine_wait(td_engine* e,td_event* out,uint32_t capacity,uint32_t* co
 }
 int32_t td_engine_poll(td_engine* e,td_event* out,uint32_t capacity,uint32_t* count){
     return td_engine_wait(e,out,capacity,count,0);
+}
+const char* td_last_error(void){
+    return g_last_error.c_str();
 }
 }

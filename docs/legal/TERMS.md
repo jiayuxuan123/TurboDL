@@ -1,10 +1,11 @@
 # Terms of use
 
 These are the terms for using TurboDL. **They do not replace the LICENSE** — the
-[MIT License](../../LICENSE), together with its plugin-ecosystem supplemental terms, is the
-document that actually grants you the right to use, modify and redistribute this project.
-What follows covers different ground: what you are responsible for, how far the software is
-offered, and how to think about third-party plugins.
+[MIT License](../../LICENSE), together with its plugin-ecosystem and contribution-policy
+supplemental terms, is the document that actually grants you the right to use, modify and
+redistribute this project. What follows covers different ground: what you are responsible for,
+how far the software is offered, how to think about third-party plugins, and who may contribute
+to this repository.
 
 If the two conflict, the `LICENSE` wins.
 
@@ -61,6 +62,33 @@ of fact.
 Clause 4 of the `LICENSE` supplemental terms puts the rest precisely: the license grants no rights
 to the names, logos or trademarks. So please do not let users believe your project is an official
 TurboDL release, and do not use the name to endorse your product or service without permission.
+
+## AI tooling, contribution warranty, and trademark boundary
+
+Consistent with Clauses 4 and 5 of the `LICENSE` supplemental terms (and [CLAUDE.md](../../CLAUDE.md)):
+
+- This project welcomes human contributions and collaboration with tools approved by the
+  maintainers (including DeepSeek, ChatGPT, and Gemini).
+- **Contribution warranty**: Submitting any code, PR, patch, or documentation to the official
+  TurboDL repository constitutes a representation and warranty that it was not generated,
+  authored, reviewed, refactored, or substantively edited by Anthropic Claude, Claude Code, or
+  any Claude-based agent. Non-compliant or undisclosed submissions are unauthorized and may be
+  rejected, reverted, or removed from the official repository without implying maintainer
+  approval or endorsement. This requirement applies exclusively to submissions made to the
+  official TurboDL repository and does not impose obligations on downstream users exercising
+  their rights under the MIT License (see also [CONTRIBUTING.md](../../CONTRIBUTING.md)).
+- **Trademark & non-endorsement**: Nothing in the License grants permission to use the "TurboDL"
+  name, logo, or other project trademarks in a manner that falsely suggests official affiliation,
+  sponsorship, or endorsement by the maintainers. The maintainers reserve all rights in their
+  project trademarks, and any use of project marks must comply with applicable trademark laws and
+  the project's separate trademark policy.
+- **Repository & automation boundary**: Automated agents powered by Anthropic Claude, Claude
+  Code, or any Claude-based model or derivative agent are expressly not authorized to write to,
+  open PRs against, or automate modifications in official project channels.
+- **MIT compatibility**: These terms govern official repository contribution admission,
+  repository governance, and the use of project trademarks only. They do **not** restrict any
+  downstream rights expressly granted under the MIT License, including the rights to use, copy,
+  modify, merge, publish, distribute, sublicense, and sell copies of the Software.
 
 ## Changes to these terms
 
