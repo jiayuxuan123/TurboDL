@@ -60,6 +60,7 @@ private:
     std::map<uint64_t,uint64_t> processing_;
     uint32_t connections_=0;
     std::atomic<bool> limiter_enabled_{false};
+    std::atomic<bool> has_cooldowns_{false};
     double tokens_=0;
     std::chrono::steady_clock::time_point token_time_=std::chrono::steady_clock::now();
 };

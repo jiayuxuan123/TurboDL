@@ -67,7 +67,10 @@ void help() {
         << "tdl-vnext --hls URL | --dash URL -o FILE [OPTIONS]\n"
         << "tdl-vnext --torrent FILE_OR_MAGNET -o DIRECTORY [OPTIONS]\n"
         << "tdl-vnext --metalink FILE -o FILE [--base-url URL] [--file-name NAME]\n"
-        << "Transfer: --connections N --auto-concurrency --fast-verify --sha256 HEX --known-size BYTES\n"
+#ifndef TD_ENGINE_VERSION
+#define TD_ENGINE_VERSION "0.7.0"
+#endif
+        << "Transfer: --connections N --auto-concurrency --fast-verify --compute-sha256 --sha256 HEX --known-size BYTES\n"
         << "          --stable-key KEY --checkpoint-dir DIR --retry N --window-bytes N\n"
         << "          --speed-limit BYTES_PER_SECOND --deadline SECONDS --connect-timeout-ms MS --read-timeout-ms MS\n"
         << "Network:  --http-policy auto|http1|http2|http3 --proxy URL --doh URL --ca-bundle FILE --insecure\n"
@@ -186,7 +189,7 @@ int main(int argc,char** argv){
         uint64_t upload_limit=0,window=4*1024*1024,speed=0,max_bandwidth=0,max_segment_bytes=0;
         std::optional<int64_t> known_size;
         std::set<int32_t> file_indices;
-        bool torrent=false,json_output=false,repair_mode=false;
+        bool torrent=false,json_output=false,repair_mode=false,compute_sha256=false;
         auto set_source = [&](std::string url) {
             if(!source.url.empty() || !metalink.empty()) throw std::invalid_argument("only one source is accepted");
             source.url = std::move(url);
@@ -194,7 +197,7 @@ int main(int argc,char** argv){
         for(int i=1;i<argc;++i){std::string arg=argv[i];auto next=[&](){if(++i>=argc)throw std::invalid_argument("missing argument value");return std::string(argv[i]);};
             if(i==1 && arg=="repair"){repair_mode=true;continue;}
             if(arg=="--ed2k"){ed2k=next();if(ed2k.empty())throw std::invalid_argument("empty ED2K link");continue;}
-            if(arg=="--version"){std::cout<<"TurboDL experimental shared core, ABI "<<TD_ABI_VERSION<<"\n";return 0;}
+            if(arg=="--version"){std::cout<<"TurboDL "<<TD_ENGINE_VERSION<<" (ABI "<<TD_ABI_VERSION<<")\n";return 0;}
             if(arg=="--capabilities"){std::cout<<td_engine_capabilities()<<"\n";return 0;}
             if(arg=="--help" || arg=="-h"){help();return 0;}
             if(arg=="-o" || arg=="--output")output=next();
@@ -250,7 +253,8 @@ int main(int argc,char** argv){
             else if(arg=="--upload-limit")upload_limit=number(next());
             else if(arg=="--allow-loopback-fixture")flags|=TD_TEST_ALLOW_LOOPBACK;
             else if(arg=="--fast-verify")transfer_flags|=TD_TRANSFER_SKIP_FINAL_HASH;
-            else if(arg=="--auto-concurrency")transfer_flags|=TD_TRANSFER_AUTO_CONCURRENCY;
+            else if(arg=="--compute-sha256")compute_sha256=true;
+            else if(arg=="--auto-concurrency")transfer_flags|=(TD_TRANSFER_AUTO_CONCURRENCY|TD_TRANSFER_SLOW_START);
             else if(arg=="--insecure")network_flags|=TD_NET_INSECURE_TLS;
             else if(arg=="--json")json_output=true;
             else if(arg.starts_with('-'))throw std::invalid_argument("unknown option");else set_source(arg);
@@ -294,7 +298,8 @@ int main(int argc,char** argv){
         if(torrent && media_protocol!=TD_MEDIA_AUTO)
             throw std::invalid_argument("media and torrent modes cannot be combined");
         if(journal.empty())journal=output+".turbodl-state";
-        td_engine_options options{sizeof(options),TD_ABI_VERSION,journal.c_str(),1,connections,128*1024*1024,flags,0,speed};
+        const uint64_t buffer_budget=std::clamp<uint64_t>(static_cast<uint64_t>(connections)*131072ULL,16ULL*1024*1024,64ULL*1024*1024);
+        td_engine_options options{sizeof(options),TD_ABI_VERSION,journal.c_str(),1,connections,buffer_budget,flags,0,speed};
         if(td_engine_create(&options,&engine)!=TD_OK)throw std::runtime_error("native engine initialization failed");
         const auto primary_headers=source.view();
         std::vector<std::vector<td_header>> mirror_headers;
@@ -326,6 +331,7 @@ int main(int argc,char** argv){
         task.mirrors=mirror_options.data();
         task.mirror_count=static_cast<uint32_t>(mirror_options.size());
         task.expected_size=known_size ? &*known_size : nullptr;
+        if(hash.empty() && !compute_sha256 && metalink.empty())transfer_flags|=TD_TRANSFER_SKIP_FINAL_HASH;
         task.transfer_flags=transfer_flags;
         td_task_id id=0;int submitted=TD_INVALID;
         if(!metalink.empty()){

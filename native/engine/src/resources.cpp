@@ -18,6 +18,7 @@ void ResourceDomain::leave(uint64_t owner){
         // late lease; otherwise one failed test or host can poison every
         // engine created later in the same process.
         hosts_.clear();leases_.clear();cooldowns_.clear();
+        has_cooldowns_.store(false,std::memory_order_release);
         connections_=buffers_=0;
         task_leases_.clear();task_queue_.clear();
         external_transfers_.clear();
@@ -67,11 +68,14 @@ void ResourceDomain::cooldown(const std::string& origin,uint64_t milliseconds){
     auto until=std::chrono::steady_clock::now()+std::chrono::milliseconds(milliseconds);
     auto it=cooldowns_.find(origin);
     if(it==cooldowns_.end())cooldowns_[origin]=until;else it->second=std::max(it->second,until);
+    has_cooldowns_.store(true,std::memory_order_release);
     wake_locked();
 }
 long ResourceDomain::next_timer(long maximum){
+    if(!has_cooldowns_.load(std::memory_order_acquire))return maximum;
     std::lock_guard lock(mutex_);auto now=std::chrono::steady_clock::now();
     std::erase_if(cooldowns_,[&](const auto& entry){return entry.second<=now;});
+    if(cooldowns_.empty()){has_cooldowns_.store(false,std::memory_order_release);return maximum;}
     for(const auto& [origin,until]:cooldowns_){(void)origin;auto delay=std::chrono::duration_cast<std::chrono::milliseconds>(until-now).count();maximum=std::min(maximum,static_cast<long>(std::max<int64_t>(1,delay)));}
     return maximum;
 }

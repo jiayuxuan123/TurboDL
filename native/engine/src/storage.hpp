@@ -34,6 +34,8 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 std::string block_digest(std::string_view data);
+uint64_t block_digest_u64(std::string_view data) noexcept;
+void format_hex64(uint64_t value,char out[16]) noexcept;
 std::string utf8(const fs::path& path);
 fs::path native_path(const fs::path& path);
 fs::path canonical_target(const fs::path& path);
@@ -57,7 +59,7 @@ struct Saved {
     uint64_t durable=0;
     int64_t total=-1;
 };
-struct BlockDigest {uint64_t offset;uint32_t length;std::string digest;};
+struct BlockDigest {uint64_t offset;uint32_t length;uint64_t xxh64;};
 struct IntegrityError:std::runtime_error {using std::runtime_error::runtime_error;};
 class Journal {
 public:
@@ -70,6 +72,7 @@ public:
         uint64_t durable,int64_t total,const std::function<bool()>& cancelled,
         std::vector<uint64_t>* damaged=nullptr);
     void erase(const std::string& key);
+    void reset_task(const std::string& key,const std::string& target,const std::string& expected,int64_t total);
     void compact_wal() noexcept;
 private:
     sqlite3* db_=nullptr;
@@ -86,5 +89,6 @@ FILE* open_target(const fs::path& path,bool existing);
 void seek_target(FILE* file,uint64_t offset);
 // The download worker uses position-based writes on its dedicated stream.
 void write_target_at(FILE* file,uint64_t offset,const char* data,size_t length);
+void preallocate_target(FILE* file,uint64_t size) noexcept;
 void sync_target(FILE* file);
 }

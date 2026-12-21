@@ -12,6 +12,9 @@ std::string quoted(const char* input) {
     }
     return out+'\"';
 }
+#ifndef TD_ENGINE_VERSION
+#define TD_ENGINE_VERSION "0.7.0"
+#endif
 std::string report() {
     const auto* info=curl_version_info(CURLVERSION_NOW);
     auto has_protocol=[&](const char* name) {
@@ -19,7 +22,7 @@ std::string report() {
         return false;
     };
     auto boolean=[](bool value){return value?"true":"false";};
-    std::string out="{\"abi\":1,\"experimental\":true,\"parity_verified\":false";
+    std::string out="{\"abi\":1,\"version\":"+quoted(TD_ENGINE_VERSION)+",\"experimental\":true,\"parity_verified\":false";
     out+=",\"curl_version\":"+quoted(info->version);
     out+=",\"tls_backend\":"+quoted(info->ssl_version);
     out+=",\"http\":"+std::string(boolean(has_protocol("http")));

@@ -57,11 +57,13 @@ class TurboClient(config: TurboConfig = TurboConfig()) {
     fun updateConfig(newConfig: TurboConfig) {
         if (closed.get()) return
         this.config = newConfig
-        val oldSegment = segmentClient
-        segmentClient = HttpClientFactory.build(newConfig, HttpClientFactory.ProtocolPreference.H1_ONLY)
-        retireClient(oldSegment)
-        // 只重建已创建过的 h2 客户端：未创建说明从未走过整文件回退，
-        // 保持"未创建"状态即可，别为了更新配置把它提前唤醒（白付一次 build）。
+        // 仅重建已实际创建过的 JVM HTTP 客户端：全部走 C++20 原生引擎（turbodl-native）时，
+        // 两个 OkHttpClient / Dispatcher 线程池与连接池始终零分配。
+        if (segmentClientRef != null) {
+            val oldSegment = segmentClientRef
+            segmentClientRef = HttpClientFactory.build(newConfig, HttpClientFactory.ProtocolPreference.H1_ONLY)
+            oldSegment?.let { retireClient(it) }
+        }
         if (streamClientRef != null) {
             val oldStream = streamClientRef
             streamClientRef = HttpClientFactory.build(newConfig, HttpClientFactory.ProtocolPreference.ALLOW_H2)
@@ -74,23 +76,20 @@ class TurboClient(config: TurboConfig = TurboConfig()) {
         }
     }
 
-    // 双客户端：分片并发用 H1_ONLY（避免 h2 多路复用抹平多连接）；
-    // 探测/整文件单流回退用 ALLOW_H2（单流无多连接损失，且兼容仅支持 h2 的服务器）。
-    // FORCE_HTTP1/FORCE_HTTP2 策略下两个客户端实际协议相同（均由 effectiveHttpVersionPolicy 决定）。
+    // 旧纯 JVM HTTP 后端（已由 C++20 原生引擎 turbodl-native 取代）全部惰性创建：
+    // 宿主只要将任务路由至原生后端，就不会为 OkHttp Dispatcher 线程池、连接池和 SegmentDownloader 分配任何资源。
     @Volatile
-    private var segmentClient = HttpClientFactory.build(config, HttpClientFactory.ProtocolPreference.H1_ONLY)
+    private var segmentClientRef: okhttp3.OkHttpClient? = null
 
-    /**
-     * h2 客户端**惰性创建**。
-     *
-     * 【为什么不等价于急切构建】它只在整文件回退（[SegmentDownloader.downloadWhole]）时被用到，
-     * 而分片下载这条主路径 100% 走 [segmentClient]。急切构建等于给每个 TurboClient 白付一次
-     * OkHttpClient 构建成本（Dispatcher + ConnectionPool + 拦截器链 + 相关类首次加载），
-     * 实测本地回环下"启动→首字节"里就有这部分开销；而绝大多数任务永远用不到它。
-     *
-     * 用 @Volatile 引用而非 `by lazy`：既保持惰性，又允许 [updateConfig] 重建与
-     * [shutdown] 判断"是否创建过"（`by lazy` 无法安全地探测初始化状态）。
-     */
+    private fun segmentClientOrCreate(): okhttp3.OkHttpClient {
+        segmentClientRef?.let { return it }
+        synchronized(this) {
+            segmentClientRef?.let { return it }
+            return HttpClientFactory.build(config, HttpClientFactory.ProtocolPreference.H1_ONLY)
+                .also { segmentClientRef = it }
+        }
+    }
+
     @Volatile
     private var streamClientRef: okhttp3.OkHttpClient? = null
 
@@ -104,20 +103,37 @@ class TurboClient(config: TurboConfig = TurboConfig()) {
         }
     }
 
-    // 分片下载器用 H1 客户端；整文件/探测下载器用允许 h2 的客户端（后者惰性创建）。
-    // 缓冲区大小从配置读取（默认 1MB）：过小会在高吞吐时产生大量 read/回调开销。
-    private val downloader = SegmentDownloader(
-        { segmentClient },
-        { streamClientOrCreate() },
-        { config.ioBufferSize },
-        { config.bufferedSegmentWrite },
-    )
+    @Volatile
+    private var downloaderRef: SegmentDownloader? = null
+
+    private fun downloaderOrCreate(): SegmentDownloader {
+        downloaderRef?.let { return it }
+        synchronized(this) {
+            downloaderRef?.let { return it }
+            return SegmentDownloader(
+                { segmentClientOrCreate() },
+                { streamClientOrCreate() },
+                { config.ioBufferSize },
+                { config.bufferedSegmentWrite },
+            ).also { downloaderRef = it }
+        }
+    }
+
     private val speedLimiter = SpeedLimiter { config.globalSpeedLimitBytesPerSec }
     private val connectionBudget = ConnectionBudget { config.maxTotalConnections }
 
-    /** Built-in HTTP backend; always available so core works standalone. */
-    private val builtinBackend: DownloadBackend =
-        BuiltinHttpBackend(downloader, connectionBudget = connectionBudget)
+    @Volatile
+    private var builtinBackendRef: DownloadBackend? = null
+
+    /** Built-in legacy JVM HTTP backend; created lazily only if no native/plugin backend handles a task. */
+    private fun builtinBackendOrCreate(): DownloadBackend {
+        builtinBackendRef?.let { return it }
+        synchronized(this) {
+            builtinBackendRef?.let { return it }
+            return BuiltinHttpBackend(downloaderOrCreate(), connectionBudget = connectionBudget)
+                .also { builtinBackendRef = it }
+        }
+    }
 
     /**
      * Optional backend resolver. Null unless the optional plugin runtime installs one
@@ -132,13 +148,13 @@ class TurboClient(config: TurboConfig = TurboConfig()) {
 
     /** Resolve the backend for a request: plugin resolver first, then built-in fallback. */
     private fun backendFor(request: DownloadRequest, policy: UnverifiableResumePolicy): DownloadBackend {
-        val resolver = backendResolver ?: return builtinBackend
+        val resolver = backendResolver ?: return builtinBackendOrCreate()
         if (policy == UnverifiableResumePolicy.FAIL) {
             val checked = resolver as? CheckedBackendResolver
                 ?: throw UnsupportedOperationException("Resolver does not support checked backend selection")
-            return checked.resolveChecked(request) ?: builtinBackend
+            return checked.resolveChecked(request) ?: builtinBackendOrCreate()
         }
-        return resolver.resolve(request) ?: builtinBackend
+        return resolver.resolve(request) ?: builtinBackendOrCreate()
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -287,7 +303,7 @@ class TurboClient(config: TurboConfig = TurboConfig()) {
                     releaseSlot()
                     // 释放任务级的下载器状态（在飞 Call 登记 + 已学到的重定向终址）。
                     // 不释放的话每完成一个任务就留两条永不回收的条目 → 长跑进程无界增长。
-                    downloader.releaseTask(id)
+                    downloaderRef?.releaseTask(id)
                     instrumentedBackends.remove(id)?.releaseTask(id)
                 }
             } catch (e: CancellationException) {
@@ -303,7 +319,7 @@ class TurboClient(config: TurboConfig = TurboConfig()) {
                 // 响应信息，异常冒到这一层时只剩一句泛化的 message（"failed to
                 // connect"），对排查没有任何帮助。
                 // takeWholeError 会**移除**记录，所以必须只调一次并复用结果。
-                val reason = downloader.takeWholeError(id)
+                val reason = downloaderRef?.takeWholeError(id)
                     ?: e.message
                     ?: e.javaClass.simpleName
                 setState(id, request, TaskState.FAILED)
@@ -343,7 +359,7 @@ class TurboClient(config: TurboConfig = TurboConfig()) {
         val current = progress.value[id]?.state
         if (current == TaskState.COMPLETED || current == TaskState.FAILED || current == TaskState.CANCELED) return
         pauseRequested.add(id)
-        downloader.cancelCalls(id)
+        downloaderRef?.cancelCalls(id)
         val job = jobs.remove(id)
         val cleanup = scope.launch {
             job?.let { runCatching { it.cancelAndJoin() } }
@@ -416,7 +432,7 @@ class TurboClient(config: TurboConfig = TurboConfig()) {
                     runTaskWithLease(id, req, policy)
                 } finally {
                     releaseSlot()
-                    downloader.releaseTask(id)
+                    downloaderRef?.releaseTask(id)
                     instrumentedBackends.remove(id)?.releaseTask(id)
                 }
             } catch (e: CancellationException) {
@@ -431,7 +447,7 @@ class TurboClient(config: TurboConfig = TurboConfig()) {
                 )
             } catch (e: Exception) {
                 // 同 start()：优先用分片层记录的真实原因
-                val reason = downloader.takeWholeError(id)
+                val reason = downloaderRef?.takeWholeError(id)
                     ?: e.message
                     ?: e.javaClass.simpleName
                 setState(id, req, TaskState.FAILED)
@@ -473,7 +489,7 @@ class TurboClient(config: TurboConfig = TurboConfig()) {
         if (requests[id] == null || cancelCleanup.containsKey(id)) return
         cancelRequested.add(id)
         pauseRequested.remove(id)
-        downloader.cancelCalls(id)
+        downloaderRef?.cancelCalls(id)
         val job = jobs.remove(id)
         val pausedCleanup = pauseCleanup.remove(id)
         val cleanup = scope.launch {
@@ -532,8 +548,10 @@ class TurboClient(config: TurboConfig = TurboConfig()) {
             runCatching { sc.dispatcher.executorService.shutdown() }
             runCatching { sc.connectionPool.evictAll() }
         }
-        runCatching { segmentClient.dispatcher.executorService.shutdown() }
-        runCatching { segmentClient.connectionPool.evictAll() }
+        segmentClientRef?.let { sc ->
+            runCatching { sc.dispatcher.executorService.shutdown() }
+            runCatching { sc.connectionPool.evictAll() }
+        }
         val cancellation = CancellationException("TurboClient 已关闭")
         completions.values.forEach { it.complete(Result.failure(cancellation)) }
     }
@@ -739,7 +757,7 @@ class TurboClient(config: TurboConfig = TurboConfig()) {
                 telemetry.requestMetricsAvailable = true
             }
         } else if (backend is BuiltinHttpBackend) {
-            transferDetails[id]?.let { downloader.attachTelemetry(id, it, transferPolicies[id]?.backpressureGroup,
+            transferDetails[id]?.let { downloaderOrCreate().attachTelemetry(id, it, transferPolicies[id]?.backpressureGroup,
                 context.config.backpressureConsecutiveFailures > 0) }
             transferDetails[id]?.requestMetricsAvailable = true
         }

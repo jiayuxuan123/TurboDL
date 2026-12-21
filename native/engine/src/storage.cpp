@@ -1,3 +1,6 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "storage.hpp"
 #include <sqlite3.h>
 #include <algorithm>
@@ -11,6 +14,9 @@
 #include <io.h>
 #else
 #include <fcntl.h>
+#if defined(__linux__)
+#include <linux/falloc.h>
+#endif
 #include <sys/file.h>
 #include <unistd.h>
 #include <openssl/evp.h>
@@ -280,11 +286,15 @@ uint64_t available_disk_space(const fs::path& path){
     return static_cast<uint64_t>(info.available);
 }
 std::string sha256(std::string_view value){Digest d;d.update(value.data(),value.size());return finish(d);}
-std::string block_digest(std::string_view value){
+uint64_t block_digest_u64(std::string_view value) noexcept {return xxhash64(value);}
+void format_hex64(uint64_t raw,char out[16]) noexcept {
     static constexpr char hex[]="0123456789abcdef";
-    auto raw=xxhash64(value);std::string out;out.reserve(16);
-    for(int shift=60;shift>=0;shift-=4)out+=hex[(raw>>shift)&15];
-    return out;
+    for(int i=0;i<16;++i)out[i]=hex[(raw>>(60-4*i))&15];
+}
+std::string block_digest(std::string_view value){
+    char out[16];
+    format_hex64(xxhash64(value),out);
+    return std::string(out,16);
 }
 std::string sha256_file(const fs::path& path,const std::function<bool()>& cancelled){
 #ifdef _WIN32
@@ -339,7 +349,7 @@ Journal::Journal(const fs::path& path){
     if(sqlite3_open_v2(utf8(path).c_str(),&db_,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_FULLMUTEX,nullptr)!=SQLITE_OK){if(db_)sqlite3_close(db_);db_=nullptr;throw std::runtime_error("Cannot open checkpoint database");}
     sqlite3_busy_timeout(db_,3000);
     try{Statement v(db_,"PRAGMA user_version");if(sqlite3_step(v.s)!=SQLITE_ROW || sqlite3_column_int(v.s,0)>1)throw std::runtime_error("Unsupported checkpoint version");}catch(...){sqlite3_close(db_);db_=nullptr;throw;}
-    const char* setup="PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-512;PRAGMA mmap_size=0;PRAGMA journal_size_limit=1048576;PRAGMA wal_autocheckpoint=128;CREATE TABLE IF NOT EXISTS task_checkpoints(stable_key TEXT PRIMARY KEY,target TEXT NOT NULL,etag TEXT NOT NULL,expected_sha256 TEXT NOT NULL,source_origin TEXT NOT NULL,durable INTEGER NOT NULL CHECK(durable>=0),total INTEGER NOT NULL);CREATE TABLE IF NOT EXISTS block_digests(stable_key TEXT NOT NULL,offset INTEGER NOT NULL,length INTEGER NOT NULL,sha256 TEXT NOT NULL,PRIMARY KEY(stable_key,offset));PRAGMA user_version=1;";
+    const char* setup="PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-2048;PRAGMA mmap_size=0;PRAGMA journal_size_limit=4194304;PRAGMA wal_autocheckpoint=1000;CREATE TABLE IF NOT EXISTS task_checkpoints(stable_key TEXT PRIMARY KEY,target TEXT NOT NULL,etag TEXT NOT NULL,expected_sha256 TEXT NOT NULL,source_origin TEXT NOT NULL,durable INTEGER NOT NULL CHECK(durable>=0),total INTEGER NOT NULL);CREATE TABLE IF NOT EXISTS block_digests(stable_key TEXT NOT NULL,offset INTEGER NOT NULL,length INTEGER NOT NULL,sha256 TEXT NOT NULL,PRIMARY KEY(stable_key,offset));PRAGMA user_version=1;";
     if(sqlite3_exec(db_,setup,nullptr,nullptr,nullptr)!=SQLITE_OK){sqlite3_close(db_);db_=nullptr;throw std::runtime_error("Checkpoint initialization failed");}
     try{
         load_stmt_=prepare_cached(db_,"SELECT target,etag,expected_sha256,source_origin,durable,total FROM task_checkpoints WHERE stable_key=?");
@@ -366,8 +376,7 @@ Journal::~Journal(){
     sqlite3_finalize(erase_task_stmt_);
     sqlite3_finalize(select_blocks_stmt_);
     if(db_){
-        compact_wal();
-        sqlite3_exec(db_,"PRAGMA optimize;",nullptr,nullptr,nullptr);
+        if(writes_since_compact_>=128)compact_wal();
         sqlite3_close(db_);
     }
 }
@@ -405,16 +414,37 @@ void Journal::save(const std::string& key,const Saved& r,const std::vector<Block
     if(!blocks.empty()){
         StmtReset guard{upsert_block_stmt_};
         bind_text_static(upsert_block_stmt_,1,key);
+        char hex[16];
         for(const auto& block:blocks){
             if(sqlite3_bind_int64(upsert_block_stmt_,2,static_cast<sqlite3_int64>(block.offset))!=SQLITE_OK ||
                sqlite3_bind_int(upsert_block_stmt_,3,static_cast<int>(block.length))!=SQLITE_OK)
                 throw std::runtime_error("Checkpoint block bind failed");
-            bind_text_static(upsert_block_stmt_,4,block.digest);
+            format_hex64(block.xxh64,hex);
+            if(sqlite3_bind_text(upsert_block_stmt_,4,hex,16,SQLITE_STATIC)!=SQLITE_OK)
+                throw std::runtime_error("Checkpoint bind failed");
             if(sqlite3_step(upsert_block_stmt_)!=SQLITE_DONE || sqlite3_reset(upsert_block_stmt_)!=SQLITE_OK)
                 throw std::runtime_error("Checkpoint block commit failed");
         }
     }
     if(sqlite3_exec(db_,"COMMIT",nullptr,nullptr,nullptr)!=SQLITE_OK)throw std::runtime_error("Checkpoint commit failed");
+    ++writes_since_compact_;
+    }catch(...){sqlite3_exec(db_,"ROLLBACK",nullptr,nullptr,nullptr);throw;}
+}
+void Journal::reset_task(const std::string& key,const std::string& target,const std::string& expected,int64_t total){
+    if(sqlite3_exec(db_,"BEGIN IMMEDIATE",nullptr,nullptr,nullptr)!=SQLITE_OK)throw std::runtime_error("Checkpoint reset transaction failed");
+    try{
+        {StmtReset guard{erase_blocks_stmt_};bind_text_static(erase_blocks_stmt_,1,key);if(sqlite3_step(erase_blocks_stmt_)!=SQLITE_DONE)throw std::runtime_error("Checkpoint block reset failed");}
+        {
+            StmtReset guard{upsert_task_stmt_};
+            const std::string empty;
+            bind_text_static(upsert_task_stmt_,1,key);bind_text_static(upsert_task_stmt_,2,target);
+            bind_text_static(upsert_task_stmt_,3,empty);bind_text_static(upsert_task_stmt_,4,expected);
+            bind_text_static(upsert_task_stmt_,5,empty);
+            sqlite3_bind_int64(upsert_task_stmt_,6,0);sqlite3_bind_int64(upsert_task_stmt_,7,total);
+            if(sqlite3_step(upsert_task_stmt_)!=SQLITE_DONE)throw std::runtime_error("Checkpoint reset commit failed");
+        }
+        if(sqlite3_exec(db_,"COMMIT",nullptr,nullptr,nullptr)!=SQLITE_OK)throw std::runtime_error("Checkpoint reset commit failed");
+        ++writes_since_compact_;
     }catch(...){sqlite3_exec(db_,"ROLLBACK",nullptr,nullptr,nullptr);throw;}
 }
 void Journal::erase(const std::string& key){
@@ -461,8 +491,14 @@ std::optional<Coverage> Journal::verified_coverage(const std::string& key,const 
         }
         if(std::fread(buffer.data(),1,length,file.get())!=length)return std::nullopt;
         std::string_view value(buffer.data(),length);
-        const bool matches=expected.size()==16?block_digest(value)==expected:
-            expected.size()==64 && sha256(value)==expected;
+        bool matches=false;
+        if(expected.size()==16){
+            char actual[16];
+            format_hex64(xxhash64(value),actual);
+            matches=std::memcmp(actual,expected.data(),16)==0;
+        }else if(expected.size()==64){
+            matches=sha256(value)==expected;
+        }
         if(!matches){
             if(!damaged || (expected.size()!=16 && expected.size()!=64))return std::nullopt;
             coverage.add(begin,offset);
@@ -514,6 +550,22 @@ void write_target_at(FILE* file,uint64_t offset,const char* data,size_t length){
         if(written<=0)throw std::runtime_error("Destination write failed");
         data+=written;offset+=static_cast<uint64_t>(written);length-=static_cast<size_t>(written);
     }
+#endif
+}
+void preallocate_target(FILE* file,uint64_t size) noexcept {
+    if(!file || size<1024ULL*1024)return;
+#ifdef _WIN32
+    auto handle=reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(file)));
+    if(handle==INVALID_HANDLE_VALUE)return;
+    LARGE_INTEGER current{};
+    if(!GetFileSizeEx(handle,&current) || static_cast<uint64_t>(std::max<LONGLONG>(0,current.QuadPart))>=size)return;
+    FILE_ALLOCATION_INFO info{};
+    info.AllocationSize.QuadPart=static_cast<LONGLONG>(size);
+    (void)SetFileInformationByHandle(handle,FileAllocationInfo,&info,sizeof(info));
+#elif defined(__linux__) && defined(FALLOC_FL_KEEP_SIZE)
+    (void)fallocate(fileno(file),FALLOC_FL_KEEP_SIZE,0,static_cast<off_t>(size));
+#else
+    (void)size;
 #endif
 }
 void sync_target(FILE* file){if(std::fflush(file)!=0)throw std::runtime_error("Target flush failed");

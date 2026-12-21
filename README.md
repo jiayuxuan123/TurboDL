@@ -1,6 +1,6 @@
 # TurboDL
 
-当前维护版本 **0.6.3**（同步 **云取 YunGet 2.8.15** 共享内核，Windows x64 与 Android 四架构逐字节一致）。共享 C++20 原生内核集成双通道异步 I/O 架构、独立解耦的慢启动与吞吐自适应并发、动态分片上限严格约束、慢连接尾段接管、原生损坏/中断文件就地局部修复（`td_repair_file` / `tdl-vnext repair`）、Windows 路径规范化与 SHA-256 兼容加固，以及 `td_last_error` 诊断接口。历史记录见 [0.6.0 更新日志](engineering/maintenance/RELEASE-0.6.0.md) 和 [0.5.0.12 历史记录](engineering/maintenance/RELEASE-0.5.0.12.md)。
+当前维护版本 **0.7.0**（通用 C++20 原生下载引擎架构升级版，完整提供 Windows x64、Linux x64 便携包/全协议包/`.deb` 安装包、Android 四架构 SO 与 JVM/JNI 适配层）。0.7.0 重点落地零分配异步写入队列、按并发分级的懒分配内存模型（高并发峰值私有内存降 7–9×）、无锁热路径与 URL 缓存、高频非阻塞断点检查点（95% 强杀重下量降 6.3×）、99% 双慢连接尾段抢占、RFC 9110 `416`/实体换代/坏源修复恢复、带独立收益验证的自适应并发控制，以及 `TurboClient` 旧 JVM 后端全惰性化。历史记录见 [0.6.0 更新日志](engineering/maintenance/RELEASE-0.6.0.md) 和 [0.5.0.12 历史记录](engineering/maintenance/RELEASE-0.5.0.12.md)。
 
 > High-performance multi-threaded download engine SDK — pure Kotlin/JVM core with zero Android or plugin dependencies, paired with a shared C++20 native core (`turbodl_engine.dll` / Android 4-ABI `libturbodl_engine.so`) and cross-compiled Zig launchers.
 

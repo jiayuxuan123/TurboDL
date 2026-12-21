@@ -16,8 +16,10 @@ inline uint64_t range_span(uint64_t total, uint64_t remaining, uint32_t slots,
     if (slots <= 1) return total;
     const auto workers = idle ? idle : slots;
     auto fair = (remaining + workers - 1) / workers;
-    if (total < 16 * 1024 * 1024)
-        return std::clamp((total + slots - 1) / slots, min_span, max_span);
+    if (total < 16 * 1024 * 1024) {
+        const auto div = (remaining > (total * 3) / 4) ? slots : workers;
+        return std::clamp((remaining + div - 1) / div, min_span, max_span);
+    }
     if (bytes_per_second <= 0)
         return std::clamp(fair, min_span, max_span);
     const double seconds = std::clamp(8 * startup_seconds, 1.25, 3.5);
@@ -60,7 +62,7 @@ struct SourceEstimate {
 // always wins. Once the range headers arrive, idle peers get full spans.
 inline uint64_t discovery_span(uint32_t connections,uint64_t window,uint64_t unlimited){
     if(connections==1)return unlimited;
-    return std::min<uint64_t>(window,connections>=8?64ULL*1024:4ULL*1024*1024);
+    return std::min<uint64_t>(window,connections>=8?64ULL*1024:256ULL*1024);
 }
 
 inline uint64_t next_span(uint64_t total,uint64_t occupied,uint32_t ceiling,uint32_t active,
@@ -78,7 +80,7 @@ class AdaptiveSlots {
     uint64_t bytes_ = 0;
     uint32_t target_ = 0, previous_ = 0, pressure_ = 0;
     double previous_rate_ = 0;
-    bool warming_ = false;
+    bool warming_ = false, probing_up_ = false;
 public:
     uint32_t update(Clock::time_point now, uint32_t cap, uint64_t bytes,
                     uint32_t active, uint32_t blocked,
@@ -91,6 +93,7 @@ public:
             since_ = now;
             bytes_ = bytes;
             warming_ = slow_start && streaming != UINT32_MAX;
+            probing_up_ = false;
             ramp_at_ = now;
         }
         target_ = std::min(target_, cap);
@@ -118,6 +121,7 @@ public:
             // to active instead of deadlocking below cap indefinitely.
             target_ = std::min(cap, active);
             previous_rate_ = 0;
+            probing_up_ = false;
             return target_;
         }
         if (blocked && blocked * 2 >= active) {
@@ -125,6 +129,7 @@ public:
                 target_ = std::max(1u, target_ - std::max(1u, target_ / 4));
                 hold_ = now + 2s;
                 previous_rate_ = 0;
+                probing_up_ = false;
                 pressure_ = 0;
             }
             return target_;
@@ -145,24 +150,28 @@ public:
             return target_;
         }
         double rate = delta / elapsed;
-        if (previous_rate_ > 0 && rate < previous_rate_ * 1.06) {
+        const double stay_threshold = probing_up_ ? 1.06 : 0.88;
+        if (previous_rate_ > 0 && rate < previous_rate_ * stay_threshold) {
             target_ = std::min(target_, previous_ ? previous_ : std::max(1u, target_ - std::max(1u, target_ / 4)));
             hold_ = now + (rate < previous_rate_ * .88 ? 5s : 3s);
             previous_rate_ = 0; // re-learn after a route or bandwidth change
+            probing_up_ = false;
         } else if (target_ < cap) {
             const bool strong_linear = previous_rate_ > 0 && rate >= previous_rate_ * 1.35;
             previous_ = target_;
             previous_rate_ = rate;
             const uint32_t step = strong_linear ? target_ : std::max(1u, target_ / 2);
             target_ = std::min(cap, target_ + step);
+            probing_up_ = target_ > previous_;
             if (streaming != UINT32_MAX && target_ > previous_) {
                 warming_ = true;
                 ramp_at_ = now;
             }
         } else {
-            // Started at cap (adaptive-only): remember baseline so severe throughput drops can step down.
+            // Holding steady at cap: track baseline without false throttling on flat rate.
+            probing_up_ = false;
             previous_ = std::max(1u, target_ - std::max(1u, target_ / 4));
-            previous_rate_ = rate;
+            previous_rate_ = previous_rate_ > 0 ? std::max(previous_rate_, rate) : rate;
         }
         return target_;
     }

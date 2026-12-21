@@ -121,9 +121,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if self.path=='/small-slow-first':payload=DATA[:49152]
         if self.path=='/ed2k-abc':payload=b'abc'
         if self.path=='/changing-validator':payload=DATA[:512*1024]
-        if self.path in ('/wide-range','/uniform-tail','/quark-throttle','/recover-503'):payload=self.server.wide_payload
+        if self.path in ('/wide-range','/uniform-tail','/quark-throttle','/recover-503','/dual-tail-crawl','/per-conn-4'):payload=self.server.wide_payload
         etag='"fixture-v1"'
         if self.path=='/changed':payload=bytes(b^0x5a for b in DATA);etag='"fixture-v2"'
+        if self.path=='/flaky-origin' and getattr(self.server,'corrupt_origin',False):
+            buf=bytearray(payload);buf[len(buf)//2]^=1;payload=bytes(buf)
         request_range=self.headers.get('Range')
         start,end=0,len(payload)-1
         if request_range:
@@ -150,6 +152,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 self.server.disconnect_attempts[start]=tries+1
             if tries==0:
                 self.close_connection=True;return
+        if self.path=='/transient-416' and ranged and start>0:
+            with self.lock:
+                inj=getattr(self.server,'transient_416_injected',0)
+                if inj<1:self.server.transient_416_injected=inj+1
+            if inj<1:
+                self.send_response(416);self.send_header('Content-Range',f'bytes */{len(payload)}');self.send_header('Content-Length','0');self.end_headers();return
         if self.path=='/recover-503' and start>0:
             with self.lock:
                 reject=self.server.recover_503_count<self.server.recover_503_limit
@@ -167,6 +175,14 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 if not hasattr(self.server,'quark_throttled_socket'):
                     self.server.quark_throttled_socket=self.client_address
                 quark_throttled=self.server.quark_throttled_socket==self.client_address
+        if self.path=='/dual-tail-crawl' and start>0 and len(body)>=65536:
+            with self.lock:
+                sockets=getattr(self.server,'dual_crawl_sockets',None)
+                if sockets is None:
+                    sockets=set();self.server.dual_crawl_sockets=sockets
+                if len(sockets)<2 and start>=len(payload)//2:
+                    sockets.add(self.client_address)
+                quark_throttled=self.client_address in sockets
         self.send_response(206 if ranged else 200)
         self.send_header('Content-Length',str(len(body)))
         self.send_header('Accept-Ranges','bytes')
@@ -270,7 +286,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     if i>=65536:time.sleep(1.0)
                 if self.path=='/recover-503':
                     time.sleep(.006)
-                if self.path in ('/slow','/changed','/no-validator','/sparse','/short-once','/burst-503'):
+                if self.path=='/per-conn-4':
+                    time.sleep(.0015)
+                if self.path in ('/slow','/changed','/no-validator','/sparse','/short-once','/burst-503','/transient-416'):
                     time.sleep(.012 if self.path=='/sparse' and start==0 else .004)
         except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):pass
 
@@ -988,6 +1006,89 @@ class NativeEngineTests(EngineCase):
         self.assertEqual(COMPLETED, done.state, done.message)
         self.assertGreaterEqual(done.peak_active_requests, 4)
         with (self.path / 'recover-503.bin').open('rb') as stream:
+            self.assertEqual(
+                hashlib.sha256(self.server.wide_payload).hexdigest(),
+                hashlib.file_digest(stream, 'sha256').hexdigest(),
+            )
+
+    def test_bad_origin_integrity_failure_recovers_after_origin_fixes(self):
+        self.server.corrupt_origin = True
+        e = self.engine()
+        t = self.submit(e, '/flaky-origin', key='bad-origin', sha=True, connections=2)
+        failed = self.until(e, t, lambda s: s.state in (COMPLETED, FAILED))
+        self.assertEqual(FAILED, failed.state)
+        self.assertEqual(4, failed.error)
+        self.assertEqual(0, self.lib.td_engine_destroy(e)); self.engines.remove(e)
+        # Origin recovers with identical URL, ETag, and existing checkpoint directory.
+        self.server.corrupt_origin = False
+        e = self.engine()
+        t = self.submit(e, '/flaky-origin', key='bad-origin', sha=True, connections=2)
+        done = self.until(e, t, lambda s: s.state in (COMPLETED, FAILED))
+        self.assertEqual(COMPLETED, done.state, done.message)
+        self.assertEqual(DATA, (self.path / 'bad-origin.bin').read_bytes())
+
+    def test_explicit_new_expected_sha256_replaces_stale_checkpoint(self):
+        e = self.engine()
+        t = self.submit(e, '/slow', key='entity-replace', sha=True, connections=1)
+        self.until(e, t, lambda s: s.downloaded_bytes >= 131072)
+        self.assertEqual(0, self.lib.td_task_control(e, t, 1))
+        paused = self.until(e, t, lambda s: s.state == PAUSED)
+        self.assertGreater(paused.durable_bytes, 0)
+        self.assertEqual(0, self.lib.td_engine_destroy(e)); self.engines.remove(e)
+        v2_payload = bytes(b ^ 0x5a for b in DATA)
+        e = self.engine()
+        o = TaskOptions(C.sizeof(TaskOptions), ABI, (self.url + '/changed').encode(),
+                        str(self.path / 'entity-replace.bin').encode(), b'entity-replace',
+                        hashlib.sha256(v2_payload).hexdigest().encode(), None, 0, 2, 262144, 1000, 3000)
+        tid = C.c_uint64()
+        self.assertEqual(0, self.lib.td_task_submit(e, C.byref(o), C.byref(tid)))
+        done = self.until(e, tid.value, lambda s: s.state in (COMPLETED, FAILED))
+        self.assertEqual(COMPLETED, done.state, done.message)
+        self.assertEqual(v2_payload, (self.path / 'entity-replace.bin').read_bytes())
+
+    def test_transient_416_during_resume_recovers_without_corruption(self):
+        self.server.transient_416_injected = 0
+        e = self.engine()
+        t = self.submit(e, '/transient-416', key='transient-416', sha=True, connections=1)
+        self.until(e, t, lambda s: s.downloaded_bytes >= 131072)
+        self.assertEqual(0, self.lib.td_task_control(e, t, 1))
+        paused = self.until(e, t, lambda s: s.state == PAUSED)
+        self.assertGreater(paused.durable_bytes, 0)
+        self.assertEqual(0, self.lib.td_engine_destroy(e)); self.engines.remove(e)
+        e = self.engine()
+        t = self.submit(e, '/transient-416', key='transient-416', sha=True, connections=1)
+        done = self.until(e, t, lambda s: s.state in (COMPLETED, FAILED))
+        self.assertEqual(COMPLETED, done.state, done.message)
+        self.assertEqual(1, self.server.transient_416_injected)
+        self.assertEqual(DATA, (self.path / 'transient-416.bin').read_bytes())
+
+    def test_two_throttled_tail_stragglers_reclaimed_using_historical_speed(self):
+        self.server.wide_payload = DATA * 4
+        e = self.engine(connections=6)
+        started = time.monotonic()
+        t = self.submit(e, '/dual-tail-crawl', key='dual-tail-crawl', sha=False, connections=6, read_timeout_ms=10000)
+        done = self.until(e, t, lambda s: s.state in (COMPLETED, FAILED), timeout=12)
+        elapsed = time.monotonic() - started
+        self.assertEqual(COMPLETED, done.state, done.message)
+        self.assertLess(elapsed, 8.0, f'two throttled tail sockets stalled for {elapsed:.2f}s')
+        with (self.path / 'dual-tail-crawl.bin').open('rb') as stream:
+            self.assertEqual(
+                hashlib.sha256(self.server.wide_payload).hexdigest(),
+                hashlib.file_digest(stream, 'sha256').hexdigest(),
+            )
+
+    def test_per_conn_four_connections_all_active_on_8mib_payload(self):
+        self.server.wide_payload = DATA * 4
+        e = self.engine(connections=4)
+        o = TaskOptions(C.sizeof(TaskOptions), ABI, (self.url + '/per-conn-4').encode(),
+                        str(self.path / 'per-conn-4.bin').encode(), b'per-conn-4',
+                        None, None, 0, 4, 4 * 1024 * 1024, 1000, 5000)
+        tid = C.c_uint64()
+        self.assertEqual(0, self.lib.td_task_submit(e, C.byref(o), C.byref(tid)))
+        done = self.until(e, tid.value, lambda s: s.state in (COMPLETED, FAILED), timeout=12)
+        self.assertEqual(COMPLETED, done.state, done.message)
+        self.assertEqual(4, done.peak_active_requests, f'expected 4/4 active connections, got {done.peak_active_requests}')
+        with (self.path / 'per-conn-4.bin').open('rb') as stream:
             self.assertEqual(
                 hashlib.sha256(self.server.wide_payload).hexdigest(),
                 hashlib.file_digest(stream, 'sha256').hexdigest(),

@@ -93,11 +93,11 @@ class ShutdownDrainContractTest {
 
     /** 断言两个 Dispatcher 的线程池都已关闭 —— 即释放链**没有中途被截断**。 */
     private fun assertPoolsShutDown(client: TurboClient) {
-        val segment = clientField(client, "segmentClient")
-            ?: error("segmentClient 字段读取失败（实现已变更？本测试需同步更新）")
+        val segment = clientField(client, "segmentClientRef")
+            ?: error("segmentClientRef 字段读取失败（实现已变更？本测试需同步更新）")
         assertTrue(
             segment.dispatcher.executorService.isShutdown,
-            "segmentClient 的线程池必须已关闭 —— 若它没关，说明释放链在它之前被截断了",
+            "segmentClientRef 的线程池必须已关闭 —— 若它没关，说明释放链在它之前被截断了",
         )
         // streamClient 是惰性创建的：本测试没走整文件回退，所以它为 null 是正常的。
         clientField(client, "streamClientRef")?.let { sc ->
@@ -240,16 +240,29 @@ class ShutdownDrainContractTest {
     @Test
     fun `updateConfig retires the old segment client`() {
         val client = TurboClient(TurboConfig(maxConnectionsPerTask = 4))
-        val before = clientField(client, "segmentClient")
-            ?: error("segmentClient 字段读取失败")
+        // segmentClientRef is lazily created only when legacy JVM backend is actually used
+        assertEquals(null, clientField(client, "segmentClientRef"), "未走旧 JVM 后端前不得急切创建 OkHttpClient")
+        val createMethod = TurboClient::class.java.getDeclaredMethod("segmentClientOrCreate").apply { isAccessible = true }
+        val before = createMethod.invoke(client) as OkHttpClient
         client.updateConfig(TurboConfig(maxConnectionsPerTask = 8))
-        val after = clientField(client, "segmentClient")
-            ?: error("segmentClient 字段读取失败")
+        val after = clientField(client, "segmentClientRef")
+            ?: error("segmentClientRef 字段读取失败")
         assertTrue(before !== after, "更新配置后应换成新的客户端")
         assertTrue(
             before.dispatcher.executorService.isShutdown,
-            "旧 segmentClient 的 Dispatcher 必须回收，否则反复改设置会泄漏线程与连接",
+            "旧 segmentClientRef 的 Dispatcher 必须回收，否则反复改设置会泄漏线程与连接",
         )
         client.shutdown()
+    }
+
+    @Test
+    fun `native-routed client never allocates legacy OkHttpClient pools`() {
+        val client = TurboClient(TurboConfig(maxConnectionsPerTask = 16))
+        client.updateConfig(TurboConfig(maxConnectionsPerTask = 32))
+        assertEquals(null, clientField(client, "segmentClientRef"))
+        assertEquals(null, clientField(client, "streamClientRef"))
+        client.shutdown()
+        assertEquals(null, clientField(client, "segmentClientRef"))
+        assertEquals(null, clientField(client, "streamClientRef"))
     }
 }
