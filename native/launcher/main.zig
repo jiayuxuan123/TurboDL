@@ -6,7 +6,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-const version = "0.6.1-beta.3";
+const version = "0.7.0";
 const jar_name = "turbodl-cli-all.jar";
 
 fn fail(allocator: std.mem.Allocator, comptime fmt: []const u8, args: anytype) noreturn {
@@ -87,7 +87,10 @@ fn canUseSharedCore(args: []const [:0]u8) bool {
         if (std.mem.eql(u8, arg, "--capabilities") or
             std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) return true;
         if (std.mem.eql(u8, arg, "--json") or std.mem.eql(u8, arg, "--force-http1") or
-            std.mem.eql(u8, arg, "--allow-loopback-fixture")) continue;
+            std.mem.eql(u8, arg, "--allow-loopback-fixture") or
+            std.mem.eql(u8, arg, "--auto-concurrency") or
+            std.mem.eql(u8, arg, "--fast-verify") or
+            std.mem.eql(u8, arg, "--compute-sha256")) continue;
         const value_options = [_][]const u8{
             "-o", "--output", "-c", "--connections", "--threads", "--sha256", "--known-size",
             "--stable-key", "--checkpoint-dir", "--window-bytes", "--deadline", "--connect-timeout-ms",
