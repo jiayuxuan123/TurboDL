@@ -206,28 +206,7 @@ struct Task {
     std::atomic<bool> stream_hash_valid{false};
     bool transfer_started=false;
     Clock::time_point next_stall_check{};
-    std::vector<std::pair<size_t,std::unique_ptr<char[]>>> idle_buffers;
-    size_t idle_buffer_bytes=0;
     std::vector<std::unique_ptr<Request>> requests;
-    std::vector<CURL*> idle_easies;
-    std::unique_ptr<char[]> acquire_buffer(size_t capacity){
-        for(auto it=idle_buffers.begin();it!=idle_buffers.end();++it){
-            if(it->first==capacity){
-                auto buf=std::move(it->second);
-                idle_buffer_bytes-=capacity;
-                idle_buffers.erase(it);
-                return buf;
-            }
-        }
-        return std::make_unique_for_overwrite<char[]>(capacity);
-    }
-    void recycle_buffer(size_t capacity,std::unique_ptr<char[]> buf)noexcept{
-        constexpr size_t max_pooled_buffers=16;
-        constexpr size_t max_pooled_bytes=8*1024*1024;
-        if(!buf || capacity==0 || idle_buffers.size()>=max_pooled_buffers || idle_buffer_bytes+capacity>max_pooled_bytes)return;
-        idle_buffer_bytes+=capacity;
-        idle_buffers.emplace_back(capacity,std::move(buf));
-    }
     std::map<std::string,td::SourceEstimate> speeds;
     uint64_t network_epoch=0;
     std::future<std::string> io;
@@ -245,8 +224,7 @@ struct Task {
         // Request destructors wait for their disk futures. Drain them before
         // releasing the FILE* they captured; member destruction alone would
         // close the file first on an abnormal shutdown path.
-        requests.clear();idle_buffers.clear();idle_buffer_bytes=0;media_job.reset();torrent_job.reset();
-        for(auto* easy:idle_easies)curl_easy_cleanup(easy);
+        requests.clear();media_job.reset();torrent_job.reset();
         if(file)std::fclose(file);if(task_lease)td::process_resources().release_task(task_lease);
     }
 };
@@ -260,8 +238,8 @@ struct Request {
     uint64_t response_end=0;
     std::string url,source_origin,source_identity,budget_key,etag,location,range_value,content_range;
     Headers headers;
-    explicit Request(Task& owner,size_t capacity):task(&owner),blocks{owner.acquire_buffer(capacity),
-        owner.acquire_buffer(capacity)},block_capacity(capacity){}
+    Request(Task& owner,::td_engine& eng,size_t capacity,std::unique_ptr<char[]> b0,std::unique_ptr<char[]> b1)
+        :engine(&eng),task(&owner),blocks{std::move(b0),std::move(b1)},block_capacity(capacity){}
     std::array<std::unique_ptr<char[]>,2> blocks;
     const size_t block_capacity;
     std::array<std::future<td::BlockDigest>,2> writes;
@@ -285,13 +263,7 @@ struct Request {
     bool network_done=false;
     CURLcode network_result=CURLE_OK;
     uint64_t generation=0;
-    ~Request(){
-        for(auto& write:writes)if(write.valid())try{write.get();}catch(...){}
-        if(task){
-            for(auto& block:blocks)task->recycle_buffer(block_capacity,std::move(block));
-        }
-        if(easy)curl_easy_cleanup(easy);if(curl_headers)curl_slist_free_all(curl_headers);if(lease_id)td::process_resources().release(lease_id);
-    }
+    ~Request();
 };
 std::string source_identity(const Task& task,const Source& source){return origin(source.url)+":"+td::sha256(source.representation.empty()?source.url:"host:"+source.representation)+":"+task.cooldown_group+":"+std::to_string(task.source_offset)+":"+std::to_string(task.source_length);}
 }
@@ -313,10 +285,16 @@ struct td_engine {
     bool dispatch_ready=false;
     std::atomic<uint32_t> max_tasks{3};
     uint32_t flags=0;
+    uint32_t max_connections=64;
     uint64_t buffer_budget=0;
     uint64_t next_id=0,sequence=0,domain_id=0,rotation=0;
+    std::mutex pool_mutex;
+    std::vector<std::pair<size_t,std::unique_ptr<char[]>>> buffer_pool;
+    size_t buffer_pool_bytes=0;
+    std::vector<CURL*> idle_easies;
+    std::vector<std::shared_ptr<Task>> loop_tasks;
 
-    explicit td_engine(const td_engine_options& o):directory(path_of(o.checkpoint_directory)),disk([this]{if(multi)curl_multi_wakeup(multi);}),max_tasks(o.max_active_tasks),flags(o.flags),buffer_budget(o.buffer_budget_bytes){
+    explicit td_engine(const td_engine_options& o):directory(path_of(o.checkpoint_directory)),disk([this]{if(multi)curl_multi_wakeup(multi);}),max_tasks(o.max_active_tasks),flags(o.flags),max_connections(o.max_total_connections),buffer_budget(o.buffer_budget_bytes){
         td::fs::create_directories(directory);
         journal=std::make_unique<td::Journal>(directory/"checkpoints.sqlite3");
         multi=curl_multi_init();if(!multi)throw std::runtime_error("HTTP loop initialization failed");
@@ -325,8 +303,63 @@ struct td_engine {
         domain_id=td::process_resources().join(o.max_total_connections,o.buffer_budget_bytes,o.struct_size>=sizeof(o)?o.global_speed_limit_bytes_per_second:0,o.max_active_tasks,[this]{curl_multi_wakeup(multi);});
         try{reactor=std::thread([this]{run();});}catch(...){td::process_resources().leave(domain_id);curl_multi_cleanup(multi);throw;}
     }
-    ~td_engine(){stopping=true;if(multi)curl_multi_wakeup(multi);if(reactor.joinable())reactor.join();tasks.clear();disk.close();td::process_resources().leave(domain_id);curl_multi_cleanup(multi);multi=nullptr;}
-    std::vector<std::shared_ptr<Task>> list(){std::lock_guard l(mutex);std::vector<std::shared_ptr<Task>> result;for(auto& [id,t]:tasks){(void)id;result.push_back(t);}return result;}
+    ~td_engine(){
+        stopping=true;if(multi)curl_multi_wakeup(multi);
+        if(reactor.joinable())reactor.join();
+        tasks.clear();loop_tasks.clear();disk.close();
+        for(auto* easy:idle_easies)curl_easy_cleanup(easy);
+        idle_easies.clear();
+        {std::lock_guard l(pool_mutex);buffer_pool.clear();buffer_pool_bytes=0;}
+        td::process_resources().leave(domain_id);
+        curl_multi_cleanup(multi);multi=nullptr;
+    }
+    std::unique_ptr<char[]> acquire_buffer(size_t capacity){
+        {
+            std::lock_guard l(pool_mutex);
+            for(auto it=buffer_pool.begin();it!=buffer_pool.end();++it){
+                if(it->first==capacity){
+                    auto buf=std::move(it->second);
+                    buffer_pool_bytes-=capacity;
+                    *it=std::move(buffer_pool.back());
+                    buffer_pool.pop_back();
+                    return buf;
+                }
+            }
+        }
+        return std::make_unique_for_overwrite<char[]>(capacity);
+    }
+    void recycle_buffer(size_t capacity,std::unique_ptr<char[]> buf)noexcept{
+        if(!buf || capacity==0 || stopping.load(std::memory_order_relaxed))return;
+        const size_t max_bytes=static_cast<size_t>(std::clamp<uint64_t>(buffer_budget/8,1ULL*1024*1024,4ULL*1024*1024));
+        constexpr size_t max_slabs=32;
+        std::lock_guard l(pool_mutex);
+        if(buffer_pool.size()>=max_slabs || buffer_pool_bytes+capacity>max_bytes)return;
+        buffer_pool_bytes+=capacity;
+        buffer_pool.emplace_back(capacity,std::move(buf));
+    }
+    void trim_idle_pools() noexcept {
+        {
+            std::lock_guard l(pool_mutex);
+            if(!buffer_pool.empty()){
+                buffer_pool.clear();
+                buffer_pool_bytes=0;
+            }
+        }
+        while(idle_easies.size()>8){
+            curl_easy_cleanup(idle_easies.back());
+            idle_easies.pop_back();
+        }
+    }
+    uint64_t write_backpressure_ceiling() const noexcept {
+        return std::clamp<uint64_t>(buffer_budget/2,4ULL*1024*1024,32ULL*1024*1024);
+    }
+    void fill_tasks(std::vector<std::shared_ptr<Task>>& out){
+        out.clear();
+        std::lock_guard l(mutex);
+        out.reserve(tasks.size());
+        for(auto& [id,t]:tasks){(void)id;out.push_back(t);}
+    }
+    std::vector<std::shared_ptr<Task>> list(){std::vector<std::shared_ptr<Task>> result;fill_tasks(result);return result;}
     uint32_t state_of(Task& t){std::lock_guard l(t.mutex);return t.view.state;}
     void emit(Task& t,uint32_t kind){
         if(t.internal)return;
@@ -365,8 +398,9 @@ struct td_engine {
         return r.block_index<r.writes.size() && !r.writes[r.block_index].valid();
     }
     static bool can_resume_write(const Request& r){
-        return r.paused && r.easy && block_available(r) &&
-            (r.paused_bytes<=r.block_capacity-r.block_used || !r.writes[1-r.block_index].valid());
+        if(!r.paused || !r.easy || !block_available(r))return false;
+        if(r.engine && r.engine->disk.pending_write_bytes()>=r.engine->write_backpressure_ceiling())return false;
+        return r.paused_bytes<=r.block_capacity-r.block_used || !r.writes[1-r.block_index].valid();
     }
     static void select_block(Request& r){
         if(r.block_used)return;
@@ -387,7 +421,7 @@ struct td_engine {
             }
             return td::BlockDigest{offset,static_cast<uint32_t>(length),td::block_digest(std::string_view(data,length))};
         };
-        r.writes[slot]=task->stream_hash_valid?disk.submit(std::move(work)):disk.submit_write(std::move(work));
+        r.writes[slot]=task->stream_hash_valid?disk.submit(std::move(work)):disk.submit_write_sized(length,std::move(work));
         r.write_bytes[slot]=length;
         r.block_used=0;r.block_started_at={};select_block(r);
     }
@@ -449,8 +483,8 @@ struct td_engine {
             }
             if(r.forbid_reuse)curl_easy_setopt(r.easy,CURLOPT_FORBID_REUSE,1L);
             curl_multi_remove_handle(multi,r.easy);
-            if(!stopping.load() && r.task->idle_easies.size()<std::min<uint32_t>(64,r.task->connections)){
-                r.task->idle_easies.push_back(r.easy);r.easy=nullptr;
+            if(!stopping.load(std::memory_order_relaxed) && idle_easies.size()<std::min<uint32_t>(64,max_connections)){
+                idle_easies.push_back(r.easy);r.easy=nullptr;
             }else{
                 curl_easy_cleanup(r.easy);r.easy=nullptr;
             }
@@ -477,9 +511,10 @@ struct td_engine {
     }
     void release_task(Task& t){if(t.task_lease)td::process_resources().release_task(t.task_lease);t.task_lease=0;}
     bool admit_task(Task& t){return td::process_resources().admit_task(t.task_lease);}
-    void close_target(Task& t){if(t.file){std::fclose(t.file);t.file=nullptr;}t.lock.reset();t.idle_buffers.clear();t.idle_buffer_bytes=0;t.prepared=false;t.session_range_allowed=false;release_task(t);}
+    void close_target(Task& t){if(t.file){std::fclose(t.file);t.file=nullptr;}t.lock.reset();t.prepared=false;t.session_range_allowed=false;release_task(t);}
     void checkpoint(Task& t){
         if(!t.file)return;
+        if(t.pending.empty() && t.coverage.bytes()==t.checkpoint_bytes && t.total==t.checkpoint_total)return;
         std::vector<td::BlockDigest> blocks;blocks.reserve(t.pending.size());for(auto& [offset,b]:t.pending){(void)offset;blocks.push_back(b);}
         td::sync_target(t.file);
         journal->save(t.key,{t.target,t.etag,t.expected,t.validator_origin,t.coverage.bytes(),t.total},blocks);
@@ -647,6 +682,7 @@ struct td_engine {
             if(t.maximum_bytes && (r.cursor>t.maximum_bytes || accepted>t.maximum_bytes-r.cursor)){r.error=TD_ERROR_POLICY;r.message="Response exceeds task byte limit";return 0;}
             if(!block_available(r) ||
                (accepted>r.block_capacity-r.block_used && r.writes[1-r.block_index].valid()) ||
+               r.engine->disk.pending_write_bytes()>=r.engine->write_backpressure_ceiling() ||
                !td::process_resources().receive(n) ||
                !t.consume_task_speed(n)){
                 r.paused=true;r.paused_bytes=accepted;return CURL_WRITEFUNC_PAUSE;
@@ -692,13 +728,17 @@ struct td_engine {
         }
         if(!lease)return;
         auto& source=t.sources[selected];
-        std::unique_ptr<Request> request;try{request=std::make_unique<Request>(t,static_cast<size_t>(capacity));}catch(...){td::process_resources().release(lease);throw;}
-        auto& r=*request;r.engine=this;r.task=&t;r.source_index=selected;r.url=source.url;r.source_origin=source_origin;r.source_identity=source_identity(t,source);r.budget_key=budget_key;r.lease_id=lease;r.headers=source.headers;r.assigned=range;r.cursor=range.begin;r.response_end=range.end;r.http=http_url(source.url);r.headers_ready=!r.http;
+        std::unique_ptr<Request> request;
+        try{
+            const auto cap=static_cast<size_t>(capacity);
+            request=std::make_unique<Request>(t,*this,cap,acquire_buffer(cap),acquire_buffer(cap));
+        }catch(...){td::process_resources().release(lease);throw;}
+        auto& r=*request;r.source_index=selected;r.url=source.url;r.source_origin=source_origin;r.source_identity=source_identity(t,source);r.budget_key=budget_key;r.lease_id=lease;r.headers=source.headers;r.assigned=range;r.cursor=range.begin;r.response_end=range.end;r.http=http_url(source.url);r.headers_ready=!r.http;
         if(t.connections==1 && t.source_offset==0 && range.begin==0 && t.coverage.bytes()==0 && !t.stream_hash){
             t.stream_hash=std::make_unique<td::Sha256State>();t.stream_hash_offset=0;t.stream_hash_valid=true;
         }
         {std::lock_guard l(t.mutex);r.generation=t.view.generation;}
-        if(!t.idle_easies.empty()){r.easy=t.idle_easies.back();t.idle_easies.pop_back();curl_easy_reset(r.easy);}
+        if(!idle_easies.empty()){r.easy=idle_easies.back();idle_easies.pop_back();curl_easy_reset(r.easy);}
         else{r.easy=curl_easy_init();if(!r.easy)throw std::bad_alloc();}
         auto set=[&](CURLoption option,auto value){
             auto result=curl_easy_setopt(r.easy,option,value);
@@ -742,7 +782,7 @@ struct td_engine {
             auto* list=curl_slist_append(r.curl_headers,(name+": "+value).c_str());if(!list)throw std::bad_alloc();r.curl_headers=list;
         }
         if(r.http && !has_ua){
-            auto* list=curl_slist_append(r.curl_headers,"User-Agent: TurboDL/0.6.2");if(!list)throw std::bad_alloc();r.curl_headers=list;
+            auto* list=curl_slist_append(r.curl_headers,"User-Agent: TurboDL/0.6.4");if(!list)throw std::bad_alloc();r.curl_headers=list;
         }
         if(range.begin>0 && !t.etag.empty() && r.source_identity==t.validator_origin){auto* list=curl_slist_append(r.curl_headers,("If-Range: "+t.etag).c_str());if(!list)throw std::bad_alloc();r.curl_headers=list;}
         set(CURLOPT_HTTPHEADER,r.curl_headers);
@@ -1056,9 +1096,9 @@ struct td_engine {
             if(!slow.easy || slow.network_done || slow.paused || !slow.http || !slow.headers_ready || slow.error || slow.first_byte_at==Clock::time_point{} || !t.range_supported || slow.cursor>=slow.assigned.end)continue;
             const auto remaining=slow.assigned.end-slow.cursor;
             const bool large_file=t.total>=16LL*1024*1024;
-            const uint8_t max_splits=large_file?3:6;
-            const uint64_t min_remaining=large_file?(512ULL*1024):16384ULL;
-            const auto split_cooldown=large_file?std::chrono::milliseconds(350):std::chrono::milliseconds(120);
+            const uint8_t max_splits=large_file?10:6;
+            const uint64_t min_remaining=large_file?(256ULL*1024):16384ULL;
+            const auto split_cooldown=large_file?std::chrono::milliseconds(120):std::chrono::milliseconds(120);
             if(slow.tail_splits>=max_splits || remaining<min_remaining ||
                (slow.last_tail_split_at!=Clock::time_point{} && (now-slow.last_tail_split_at)<split_cooldown))continue;
             const double measured_bps=effective_bps(slow,now);
@@ -1071,27 +1111,34 @@ struct td_engine {
                                t.total<0 || slow.assigned.end!=static_cast<uint64_t>(t.total)))continue;
             const auto first_startup=std::chrono::duration<double>(slow.first_byte_at-slow.started_at).count();
             const auto startup=std::max(.005,ref_startup>0.0?ref_startup:first_startup);
+            // Idle helpers reuse warm keep-alive sockets in curl_multi rather than
+            // paying cold Wave-1 TCP+TLS handshake latency again.
+            const double helper_startup=(large_file && t.metrics.finished_requests>0)?std::min(startup,0.15):startup;
             const double eta=static_cast<double>(remaining)/slow_bps;
             const double age=std::chrono::duration<double>(now-slow.first_byte_at).count();
             // A measured order-of-magnitude gap is very different from
             // normal TCP jitter. Let the peer take almost the entire suffix.
             const bool outlier=large_file && has_sample && measured_bps>0 &&
                                ref_speed>=slow_bps*10 && slow.body_bytes>=65536;
-            if(age<std::max(large_file && !outlier?0.45:0.18,startup*2.5) || eta<=std::max(has_sample?(large_file?0.60:0.20):0.25,startup*3.5))continue;
+            if(large_file){
+                if(age<std::max(!outlier?0.25:0.15,helper_startup*1.5) || eta<=std::max(has_sample?0.30:0.25,helper_startup*2.0))continue;
+            }else{
+                if(age<std::max(0.18,startup*2.5) || eta<=std::max(has_sample?0.20:0.25,startup*3.5))continue;
+            }
             const double fast=has_sample?ref_speed:slow_bps;
             const uint64_t min_keep=outlier?
                 static_cast<uint64_t>(std::clamp(slow_bps*startup,65536.0,262144.0)):
-                large_file?std::max<uint64_t>(256ULL*1024,remaining/4):(remaining>=131072?32768ULL:8192ULL);
+                large_file?std::clamp<uint64_t>(remaining/5,128ULL*1024,512ULL*1024):(remaining>=131072?32768ULL:8192ULL);
             if(remaining<=min_keep*2)continue;
             uint64_t retained=min_keep;
             if(measured_bps>0.0 && slow_bps>=fast*0.15){
-                const auto share=slow_bps*(remaining+fast*startup)/(slow_bps+fast);
+                const auto share=slow_bps*(remaining+fast*helper_startup)/(slow_bps+fast);
                 retained=std::clamp<uint64_t>(static_cast<uint64_t>(share),min_keep,remaining-min_keep);
             }
-            const double joint_eta=std::max(static_cast<double>(retained)/slow_bps,startup+static_cast<double>(remaining-retained)/fast);
-            const double min_gain=large_file?std::max(0.30,startup*1.8):std::max(0.075,startup);
+            const double joint_eta=std::max(static_cast<double>(retained)/slow_bps,helper_startup+static_cast<double>(remaining-retained)/fast);
+            const double min_gain=large_file?std::max(0.12,helper_startup*0.6):std::max(0.075,startup);
             if(eta-joint_eta<min_gain)continue;
-            if(large_file && joint_eta>eta*0.75)continue;
+            if(large_file && joint_eta>eta*0.86)continue;
             if(eta>best_eta){
                 best=&slow;
                 best_eta=eta;
@@ -1375,7 +1422,7 @@ struct td_engine {
                     ++network_epoch;
                     dispatch_ready=true;
                 }
-                auto current=list();if(!current.empty())std::rotate(current.begin(),current.begin()+(rotation++%current.size()),current.end());
+                fill_tasks(loop_tasks);auto& current=loop_tasks;if(!current.empty())std::rotate(current.begin(),current.begin()+(rotation++%current.size()),current.end());
                 uint32_t admitted=0;for(auto& t:current)if(t->prepared || t->io_purpose==1 || t->io_purpose==4)++admitted;
                 const uint32_t task_cap=max_tasks.load(std::memory_order_relaxed);
                 for(auto& t:current){try{bool before=t->prepared || t->io_purpose==1 || t->io_purpose==4;step(*t,admitted<task_cap);bool after=t->prepared || t->io_purpose==1 || t->io_purpose==4;if(!before && after)++admitted;if(before && !after && admitted)--admitted;}catch(const td::IntegrityError&){fail(*t,TD_ERROR_INTEGRITY,"Saved bytes failed integrity verification");}catch(const std::exception& e){if(t->command.load()==0 && !stopping.load())fail(*t,TD_ERROR_STORAGE,std::string("Storage operation failed: ")+e.what()+"; checkpoint retained");}catch(...){if(t->command.load()==0 && !stopping.load())fail(*t,TD_ERROR_STORAGE,"Storage operation failed; checkpoint retained");}}
@@ -1412,6 +1459,7 @@ struct td_engine {
                     }
                 }
                 timeout=td::process_resources().next_timer(timeout);
+                if(running==0 && current.empty())trim_idle_pools();
                 int n=0;curl_multi_poll(multi,nullptr,0,timeout,&n);
             }
         }catch(...){for(auto& t:list())if(!terminal(state_of(*t)))try{fail(*t,TD_ERROR_NETWORK,"Engine loop failed");}catch(...) {}}
@@ -1443,6 +1491,16 @@ struct td_engine {
         }
     }
 };
+
+namespace {
+Request::~Request(){
+    for(auto& write:writes)if(write.valid())try{write.get();}catch(...){}
+    if(engine){
+        for(auto& block:blocks)engine->recycle_buffer(block_capacity,std::move(block));
+    }
+    if(easy)curl_easy_cleanup(easy);if(curl_headers)curl_slist_free_all(curl_headers);if(lease_id)td::process_resources().release(lease_id);
+}
+}
 
 extern "C" {
 #ifndef TD_WITH_METALINK

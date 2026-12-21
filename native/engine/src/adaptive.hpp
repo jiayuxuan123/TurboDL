@@ -20,7 +20,7 @@ inline uint64_t range_span(uint64_t total, uint64_t remaining, uint32_t slots,
         return std::clamp((total + slots - 1) / slots, min_span, max_span);
     if (bytes_per_second <= 0)
         return std::clamp(fair, min_span, max_span);
-    const double seconds = std::clamp(8 * startup_seconds, 1.25, 5.0);
+    const double seconds = std::clamp(8 * startup_seconds, 1.25, 3.5);
     const auto target = static_cast<uint64_t>(std::min<double>(max_span, bytes_per_second * seconds));
     // No request storm when very slow peers share a constrained link.
     const auto span = std::min(std::max<uint64_t>(target, std::min<uint64_t>(512 * 1024, max_span)), fair);

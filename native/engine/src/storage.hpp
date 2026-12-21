@@ -70,8 +70,10 @@ public:
         uint64_t durable,int64_t total,const std::function<bool()>& cancelled,
         std::vector<uint64_t>* damaged=nullptr);
     void erase(const std::string& key);
+    void compact_wal() noexcept;
 private:
     sqlite3* db_=nullptr;
+    uint32_t writes_since_compact_=0;
     sqlite3_stmt* load_stmt_=nullptr;
     sqlite3_stmt* upsert_task_stmt_=nullptr;
     sqlite3_stmt* delete_block_stmt_=nullptr;

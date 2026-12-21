@@ -296,7 +296,7 @@ std::string sha256_file(const fs::path& path,const std::function<bool()>& cancel
         FILE_ATTRIBUTE_NORMAL|FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
     if(file==INVALID_HANDLE_VALUE)throw std::runtime_error("Cannot open file for verification");
     try{
-        Digest d;std::vector<unsigned char> buffer(256*1024);
+        Digest d;std::vector<unsigned char> buffer(512*1024);
         DWORD count=0;
         for(;;){
             if(!ReadFile(file,buffer.data(),static_cast<DWORD>(buffer.size()),&count,nullptr)){
@@ -316,7 +316,7 @@ std::string sha256_file(const fs::path& path,const std::function<bool()>& cancel
 #if defined(POSIX_FADV_SEQUENTIAL)
     (void)posix_fadvise(fileno(file),0,0,POSIX_FADV_SEQUENTIAL);
 #endif
-    try{Digest d;std::vector<unsigned char> buf(256*1024);size_t n;while((n=std::fread(buf.data(),1,buf.size(),file))>0){if(cancelled && cancelled())throw std::runtime_error("Verification cancelled");d.update(buf.data(),n);}if(std::ferror(file))throw std::runtime_error("File verification read failed");auto result=finish(d);std::fclose(file);return result;}catch(...){std::fclose(file);throw;}
+    try{Digest d;std::vector<unsigned char> buf(512*1024);size_t n;while((n=std::fread(buf.data(),1,buf.size(),file))>0){if(cancelled && cancelled())throw std::runtime_error("Verification cancelled");d.update(buf.data(),n);}if(std::ferror(file))throw std::runtime_error("File verification read failed");auto result=finish(d);std::fclose(file);return result;}catch(...){std::fclose(file);throw;}
 #endif
 }
 FileLock::FileLock(const fs::path& path){
@@ -339,7 +339,7 @@ Journal::Journal(const fs::path& path){
     if(sqlite3_open_v2(utf8(path).c_str(),&db_,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_FULLMUTEX,nullptr)!=SQLITE_OK){if(db_)sqlite3_close(db_);db_=nullptr;throw std::runtime_error("Cannot open checkpoint database");}
     sqlite3_busy_timeout(db_,3000);
     try{Statement v(db_,"PRAGMA user_version");if(sqlite3_step(v.s)!=SQLITE_ROW || sqlite3_column_int(v.s,0)>1)throw std::runtime_error("Unsupported checkpoint version");}catch(...){sqlite3_close(db_);db_=nullptr;throw;}
-    const char* setup="PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-512;PRAGMA mmap_size=0;CREATE TABLE IF NOT EXISTS task_checkpoints(stable_key TEXT PRIMARY KEY,target TEXT NOT NULL,etag TEXT NOT NULL,expected_sha256 TEXT NOT NULL,source_origin TEXT NOT NULL,durable INTEGER NOT NULL CHECK(durable>=0),total INTEGER NOT NULL);CREATE TABLE IF NOT EXISTS block_digests(stable_key TEXT NOT NULL,offset INTEGER NOT NULL,length INTEGER NOT NULL,sha256 TEXT NOT NULL,PRIMARY KEY(stable_key,offset));PRAGMA user_version=1;";
+    const char* setup="PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-512;PRAGMA mmap_size=0;PRAGMA journal_size_limit=1048576;PRAGMA wal_autocheckpoint=128;CREATE TABLE IF NOT EXISTS task_checkpoints(stable_key TEXT PRIMARY KEY,target TEXT NOT NULL,etag TEXT NOT NULL,expected_sha256 TEXT NOT NULL,source_origin TEXT NOT NULL,durable INTEGER NOT NULL CHECK(durable>=0),total INTEGER NOT NULL);CREATE TABLE IF NOT EXISTS block_digests(stable_key TEXT NOT NULL,offset INTEGER NOT NULL,length INTEGER NOT NULL,sha256 TEXT NOT NULL,PRIMARY KEY(stable_key,offset));PRAGMA user_version=1;";
     if(sqlite3_exec(db_,setup,nullptr,nullptr,nullptr)!=SQLITE_OK){sqlite3_close(db_);db_=nullptr;throw std::runtime_error("Checkpoint initialization failed");}
     try{
         load_stmt_=prepare_cached(db_,"SELECT target,etag,expected_sha256,source_origin,durable,total FROM task_checkpoints WHERE stable_key=?");
@@ -365,7 +365,16 @@ Journal::~Journal(){
     sqlite3_finalize(erase_blocks_stmt_);
     sqlite3_finalize(erase_task_stmt_);
     sqlite3_finalize(select_blocks_stmt_);
-    if(db_)sqlite3_close(db_);
+    if(db_){
+        compact_wal();
+        sqlite3_exec(db_,"PRAGMA optimize;",nullptr,nullptr,nullptr);
+        sqlite3_close(db_);
+    }
+}
+void Journal::compact_wal() noexcept{
+    if(!db_)return;
+    sqlite3_wal_checkpoint_v2(db_,nullptr,SQLITE_CHECKPOINT_TRUNCATE,nullptr,nullptr);
+    writes_since_compact_=0;
 }
 std::optional<Saved> Journal::load(const std::string& key){
     StmtReset guard{load_stmt_};
@@ -414,6 +423,7 @@ void Journal::erase(const std::string& key){
         {StmtReset guard{erase_blocks_stmt_};bind_text_static(erase_blocks_stmt_,1,key);if(sqlite3_step(erase_blocks_stmt_)!=SQLITE_DONE)throw std::runtime_error("Checkpoint block cleanup failed");}
         {StmtReset guard{erase_task_stmt_};bind_text_static(erase_task_stmt_,1,key);if(sqlite3_step(erase_task_stmt_)!=SQLITE_DONE)throw std::runtime_error("Checkpoint cleanup failed");}
         if(sqlite3_exec(db_,"COMMIT",nullptr,nullptr,nullptr)!=SQLITE_OK)throw std::runtime_error("Checkpoint cleanup commit failed");
+        if(++writes_since_compact_>=128)compact_wal();
     }catch(...){sqlite3_exec(db_,"ROLLBACK",nullptr,nullptr,nullptr);throw;}
 }
 std::optional<Coverage> Journal::verified_coverage(const std::string& key,const fs::path& path,

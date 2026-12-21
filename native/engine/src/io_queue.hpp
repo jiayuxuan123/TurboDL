@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -56,17 +57,35 @@ public:
         return future;
     }
     template<class F>auto submit_write(F&& f)->std::future<std::invoke_result_t<F>> {
+        return submit_write_sized(0,std::forward<F>(f));
+    }
+    template<class F>auto submit_write_sized(size_t bytes,F&& f)->std::future<std::invoke_result_t<F>> {
         using Result=std::invoke_result_t<F>;
         auto task=std::make_shared<std::packaged_task<Result()>>(std::forward<F>(f));
         auto future=task->get_future();
         {
             std::lock_guard lock(write_mutex_);
             if(write_closing_ || write_jobs_.size()>=8192)throw std::runtime_error("Write pool capacity exceeded");
-            write_jobs_.emplace_back([this,task]{(*task)();if(notify_)notify_();});
+            pending_write_jobs_.fetch_add(1,std::memory_order_relaxed);
+            if(bytes)pending_write_bytes_.fetch_add(bytes,std::memory_order_relaxed);
+            write_jobs_.emplace_back([this,task,bytes]{
+                struct Guard {
+                    IoQueue* q;
+                    size_t n;
+                    ~Guard(){
+                        if(n)q->pending_write_bytes_.fetch_sub(n,std::memory_order_relaxed);
+                        q->pending_write_jobs_.fetch_sub(1,std::memory_order_relaxed);
+                    }
+                } guard{this,bytes};
+                (*task)();
+                if(notify_)notify_();
+            });
         }
         write_ready_.notify_one();
         return future;
     }
+    size_t pending_write_bytes() const noexcept {return pending_write_bytes_.load(std::memory_order_relaxed);}
+    size_t pending_write_jobs() const noexcept {return pending_write_jobs_.load(std::memory_order_relaxed);}
 private:
     void run_meta(){
         while(true){
@@ -107,5 +126,7 @@ private:
     std::deque<std::function<void()>> write_jobs_;
     bool write_closing_=false;
     std::vector<std::thread> write_workers_;
+    std::atomic<size_t> pending_write_bytes_{0};
+    std::atomic<size_t> pending_write_jobs_{0};
 };
 }
