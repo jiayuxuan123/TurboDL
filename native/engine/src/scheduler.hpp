@@ -36,6 +36,9 @@ public:
         const auto end=next==ranges_.end()?total:std::min(total,next->first);
         return Range{cursor,cursor+std::min(window,end-cursor)};
     }
+    void merge(const Coverage& other) {
+        for (const auto& [b, e] : other.ranges_) add(b, e);
+    }
     void clear(){ranges_.clear();bytes_=0;}
 private:
     std::map<uint64_t,uint64_t> ranges_;

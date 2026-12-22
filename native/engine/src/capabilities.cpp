@@ -13,7 +13,7 @@ std::string quoted(const char* input) {
     return out+'\"';
 }
 #ifndef TD_ENGINE_VERSION
-#define TD_ENGINE_VERSION "0.7.1"
+#define TD_ENGINE_VERSION "0.8.0"
 #endif
 std::string report() {
     const auto* info=curl_version_info(CURLVERSION_NOW);
@@ -34,7 +34,7 @@ std::string report() {
     out+=",\"parallel_ranges\":true,\"sqlite_checkpoints\":true,\"disjoint_extent_recovery\":true";
     out+=",\"buffer_admission\":true,\"shared_request_admission\":true";
     out+=",\"dynamic_work_units\":true,\"tail_hedging\":true,\"aimd_recovery\":true,\"insecure_tls\":true";
-    out+=",\"ed2k_http\":true,\"network_change\":true,\"adaptive_ranges\":true,\"transfer_stats\":true,\"selective_recovery\":true,\"adaptive_concurrency\":true,\"async_write_pool\":true,\"proxy_aware_policy\":true,\"fast_verify\":true,\"partial_file_repair\":true";
+    out+=",\"ed2k_http\":true,\"network_change\":true,\"adaptive_ranges\":true,\"transfer_stats\":true,\"selective_recovery\":true,\"adaptive_concurrency\":true,\"async_write_pool\":true,\"proxy_aware_policy\":true,\"fast_verify\":true,\"partial_file_repair\":true,\"turbocore_fast_http\":true,\"zero_barrier_journal\":true";
 #ifdef TD_WITH_BITTORRENT
     out+=",\"bittorrent\":true,\"magnet\":true";
 #else

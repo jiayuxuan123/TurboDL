@@ -68,7 +68,7 @@ void help() {
         << "tdl-vnext --torrent FILE_OR_MAGNET -o DIRECTORY [OPTIONS]\n"
         << "tdl-vnext --metalink FILE -o FILE [--base-url URL] [--file-name NAME]\n"
 #ifndef TD_ENGINE_VERSION
-#define TD_ENGINE_VERSION "0.7.1"
+#define TD_ENGINE_VERSION "0.8.0"
 #endif
         << "Transfer: --connections N --auto-concurrency --fast-verify --compute-sha256 --sha256 HEX --known-size BYTES\n"
         << "          --stable-key KEY --checkpoint-dir DIR --retry N --window-bytes N\n"
@@ -298,7 +298,7 @@ int main(int argc,char** argv){
         if(torrent && media_protocol!=TD_MEDIA_AUTO)
             throw std::invalid_argument("media and torrent modes cannot be combined");
         if(journal.empty())journal=output+".turbodl-state";
-        const uint64_t buffer_budget=std::clamp<uint64_t>(static_cast<uint64_t>(connections)*131072ULL,16ULL*1024*1024,64ULL*1024*1024);
+        const uint64_t buffer_budget=std::clamp<uint64_t>(static_cast<uint64_t>(connections)*65536ULL,16ULL*1024*1024,32ULL*1024*1024);
         td_engine_options options{sizeof(options),TD_ABI_VERSION,journal.c_str(),1,connections,buffer_budget,flags,0,speed};
         if(td_engine_create(&options,&engine)!=TD_OK)throw std::runtime_error("native engine initialization failed");
         const auto primary_headers=source.view();

@@ -68,6 +68,12 @@ public:
     std::optional<Saved> load(const std::string& key);
     void save(const std::string& key,const Saved& record,const std::vector<BlockDigest>& blocks={},
               const std::vector<uint64_t>& discard={});
+    // Low-overhead crash-safe sidecar append for mid-transfer checkpoints:
+    // writes packed 24-byte block digests + xxHash64 frame checksum directly to
+    // the OS page cache without SQLite B-tree splits or ext4 fdatasync barriers.
+    // On SIGKILL recovery, load() automatically folds any valid frames into SQLite.
+    void append_fast(const std::string& key,const Saved& record,const std::vector<BlockDigest>& blocks);
+    void remove_sidecar(const std::string& key) noexcept;
     std::optional<Coverage> verified_coverage(const std::string& key,const fs::path& path,
         uint64_t durable,int64_t total,const std::function<bool()>& cancelled,
         std::vector<uint64_t>* damaged=nullptr);
@@ -75,6 +81,9 @@ public:
     void reset_task(const std::string& key,const std::string& target,const std::string& expected,int64_t total);
     void compact_wal() noexcept;
 private:
+    fs::path sidecar_path(const std::string& key) const;
+    void fold_sidecar_if_present(const std::string& key);
+    fs::path dir_;
     sqlite3* db_=nullptr;
     uint32_t writes_since_compact_=0;
     sqlite3_stmt* load_stmt_=nullptr;
@@ -86,9 +95,11 @@ private:
     sqlite3_stmt* select_blocks_stmt_=nullptr;
 };
 FILE* open_target(const fs::path& path,bool existing);
+intptr_t native_file_handle(FILE* file) noexcept;
 void seek_target(FILE* file,uint64_t offset);
 // The download worker uses position-based writes on its dedicated stream.
 void write_target_at(FILE* file,uint64_t offset,const char* data,size_t length);
+void write_target_handle_at(intptr_t handle,uint64_t offset,const char* data,size_t length);
 void preallocate_target(FILE* file,uint64_t size) noexcept;
 void sync_target(FILE* file);
 }

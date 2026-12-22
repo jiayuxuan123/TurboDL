@@ -46,8 +46,9 @@ public:
     explicit IoQueue(std::function<void()> notify={},size_t write_threads=0)
         :notify_(std::move(notify)){
         if(write_threads==0){
-            const auto hw=std::thread::hardware_concurrency();
-            write_threads=hw>=8?2:1;
+            // A single ordered payload writer eliminates Linux ext4 inode->i_rwsem
+            // cross-core spin when multiple ranges write to the same target file.
+            write_threads=1;
         }
         meta_worker_=std::thread([this]{run_meta();});
         write_workers_.reserve(write_threads);
