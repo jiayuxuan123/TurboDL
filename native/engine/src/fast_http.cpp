@@ -268,6 +268,7 @@ struct Conn {
     bool fresh_connect = false;
     bool registered = false;
     uint32_t current_events = 0;
+    size_t shard_slot = 0;
 
     std::string req_buf;
     size_t req_sent = 0;
@@ -301,7 +302,11 @@ struct FastHttpSession::Impl {
     FastHttpConfig cfg;
     ParsedUrl parsed{};
     intptr_t file_handle = -1;
-    uint32_t shard_count = 1;
+    uint32_t max_shards = 1;
+    std::atomic<uint32_t> active_shard_count{1};
+    std::mutex shard_spawn_mu;
+    uint64_t pool_lease_id = 0;
+    size_t min_direct_flush = kMinDirectFlush;
     size_t block_cap = 256 * 1024;
     size_t max_slabs = 16;
     bool use_stream_hash = false;
@@ -480,28 +485,40 @@ struct FastHttpSession::Impl {
 
         const uint32_t eff_conns = std::min(cfg.connections, cfg.host_limit);
         if (eff_conns <= 1) {
-            shard_count = 1;
+            max_shards = 1;
             block_cap = 512 * 1024;
             max_slabs = 6; // 3 MiB L3-resident zero-copy ring
         } else if (eff_conns <= 8) {
-            shard_count = 1;
+            max_shards = 1;
             block_cap = 512 * 1024;
-            max_slabs = 8; // 4 MiB total, zero cross-shard contention
+            max_slabs = 10; // 5 MiB total: keeps 512 KiB low-syscall writes + headroom > 8
         } else if (eff_conns <= 16) {
-            shard_count = 1;
+            max_shards = 1;
             block_cap = 256 * 1024;
-            max_slabs = 14; // 3.5 MiB total
+            max_slabs = 16; // 4 MiB total
         } else if (eff_conns <= 63) {
-            shard_count = 2;
+            max_shards = 2;
             block_cap = 256 * 1024;
             max_slabs = 16; // 4 MiB total
         } else {
             const uint32_t hw = std::max<uint32_t>(2u, std::thread::hardware_concurrency());
             const uint32_t desired = hw >= 8 ? 4u : 2u;
-            shard_count = std::min(eff_conns, desired);
+            max_shards = std::min(eff_conns, desired);
             block_cap = 256 * 1024;
             max_slabs = 16; // 4 MiB hard cap even at c=256/512!
         }
+
+        // Real two-part memory accounting:
+        // When the engine buffer budget can hold our O(1) shared slab pool plus headroom
+        // (>= slab_pool + 512 KiB), reserve the exact slab pool once and bill each active
+        // connection its true worst-case user-space footprint (24 KiB with carry capped at
+        // 16 KiB at high concurrency). Tiny explicit budgets (e.g., 80 KiB unit tests)
+        // stay on legacy 80 KiB/conn billing to preserve strict single-connection contracts.
+        const uint64_t slab_pool_bytes = static_cast<uint64_t>(max_slabs) * static_cast<uint64_t>(block_cap);
+        if (cfg.buffer_budget >= slab_pool_bytes + 512ULL * 1024) {
+            pool_lease_id = process_resources().acquire_pool(slab_pool_bytes);
+        }
+        min_direct_flush = (pool_lease_id != 0 && eff_conns >= 32) ? (16 * 1024) : kMinDirectFlush;
 
         if (cfg.connections == 1 && cfg.source_offset == 0 && coverage.bytes() == 0 &&
             (!cfg.skip_final_hash || !cfg.expected_sha256.empty())) {
@@ -513,30 +530,61 @@ struct FastHttpSession::Impl {
 
         writer_thread = std::thread([this] { run_writer(); });
 
-        wakes.reserve(shard_count);
-        for (uint32_t i = 0; i < shard_count; ++i) {
+        wakes.reserve(max_shards);
+        for (uint32_t i = 0; i < max_shards; ++i) {
             auto w = std::make_unique<ShardWake>();
             w->init();
             wakes.push_back(std::move(w));
         }
 
-        alive_workers.store(shard_count, std::memory_order_release);
-        workers.reserve(shard_count);
-        for (uint32_t i = 0; i < shard_count; ++i) {
-            workers.emplace_back([this, i] { run_shard(i); });
-        }
+        // Lazy shard spawning: always start with shard 0 only. Extra shards (2 or 4)
+        // spawn on demand only once total > 64 MiB and active ceiling >= 32/64, so
+        // small files (<= 64 MiB) and low-connection adaptive runs pay zero extra threads.
+        active_shard_count.store(1, std::memory_order_release);
+        alive_workers.store(1, std::memory_order_release);
+        workers.reserve(max_shards);
+        workers.emplace_back([this] { run_shard(0); });
     }
 
     ~Impl() {
         stop_and_join();
     }
 
+    void ensure_shards_for(uint32_t target_ceiling) noexcept {
+        if (max_shards <= 1 || should_stop()) return;
+        uint32_t want = 1;
+        const int64_t known_total = total_bytes.load(std::memory_order_relaxed);
+        if (known_total < 0 || known_total > 64LL * 1024 * 1024) {
+            if (target_ceiling >= 64) want = max_shards;
+            else if (target_ceiling >= 32) want = std::min<uint32_t>(max_shards, 2u);
+        }
+        if (want <= active_shard_count.load(std::memory_order_acquire)) return;
+        std::lock_guard slk(shard_spawn_mu);
+        if (should_stop()) return;
+        while (workers.size() < want) {
+            const uint32_t idx = static_cast<uint32_t>(workers.size());
+            alive_workers.fetch_add(1, std::memory_order_acq_rel);
+            try {
+                workers.emplace_back([this, idx] { run_shard(idx); });
+            } catch (...) {
+                alive_workers.fetch_sub(1, std::memory_order_acq_rel);
+                break;
+            }
+        }
+        active_shard_count.store(static_cast<uint32_t>(workers.size()), std::memory_order_release);
+        wake_all();
+    }
+
     void stop_and_join() noexcept {
         stop_workers.store(true, std::memory_order_release);
         wake_all();
         io_slab_cv.notify_all();
-        for (auto& w : workers) if (w.joinable()) w.join();
-        workers.clear();
+        std::vector<std::thread> to_join;
+        {
+            std::lock_guard slk(shard_spawn_mu);
+            to_join.swap(workers);
+        }
+        for (auto& w : to_join) if (w.joinable()) w.join();
         {
             std::lock_guard lk(io_mu);
             writer_stopping = true;
@@ -555,6 +603,10 @@ struct FastHttpSession::Impl {
                 shared_keepalive.pop_front();
                 active_connections.fetch_sub(1, std::memory_order_relaxed);
             }
+        }
+        if (pool_lease_id) {
+            process_resources().release_pool(pool_lease_id);
+            pool_lease_id = 0;
         }
     }
 
@@ -640,13 +692,16 @@ struct FastHttpSession::Impl {
     }
 
     // Dedicated single ordered disk writer thread:
-    // Computes xxHash64 + optional inline SHA-256 on L2-hot memory, writes to OS fd,
-    // updates Coverage & triggers zero-barrier .tdj sidecar appends.
+    // Batch-pops queued slabs when backlogged and elevator-sorts by file offset to
+    // keep high-concurrency pwrite() monotonic, while returning each slab immediately
+    // after its write so network shards never stall waiting for an entire batch.
     void run_writer() noexcept {
         std::vector<BlockDigest> batch;
         batch.reserve(64);
+        std::vector<WriteJob> local_jobs;
+        local_jobs.reserve(8);
         while (true) {
-            WriteJob job{};
+            local_jobs.clear();
             {
                 std::unique_lock lk(io_mu);
                 io_write_cv.wait(lk, [&] { return !write_queue.empty() || writer_stopping; });
@@ -654,34 +709,45 @@ struct FastHttpSession::Impl {
                     if (writer_stopping) break;
                     continue;
                 }
-                job = std::move(write_queue.front());
-                write_queue.pop_front();
-            }
-
-            bool ok = true;
-            uint64_t h = 0;
-            try {
-                h = block_digest_u64(std::string_view(job.slab.get(), job.length));
-                if (use_stream_hash && stream_hash_valid && stream_hash && job.offset == stream_hash_offset) {
-                    stream_hash->update(job.slab.get(), job.length);
-                    stream_hash_offset += job.length;
-                } else if (use_stream_hash) {
-                    stream_hash_valid = false;
+                const size_t cap = use_stream_hash ? 1u : 8u;
+                const size_t take = std::min<size_t>(write_queue.size(), cap);
+                for (size_t i = 0; i < take; ++i) {
+                    local_jobs.push_back(std::move(write_queue.front()));
+                    write_queue.pop_front();
                 }
-                write_target_handle_at(file_handle, job.offset, job.slab.get(), job.length);
-            } catch (...) {
-                ok = false;
             }
-            return_slab(std::move(job.slab));
 
-            if (!ok) {
-                pending_write_jobs.fetch_sub(1, std::memory_order_acq_rel);
+            if (local_jobs.size() > 1) {
+                std::sort(local_jobs.begin(), local_jobs.end(),
+                          [](const WriteJob& a, const WriteJob& b) noexcept { return a.offset < b.offset; });
+            }
+
+            bool failed = false;
+            for (auto& job : local_jobs) {
+                if (!failed) {
+                    try {
+                        const uint64_t h = block_digest_u64(std::string_view(job.slab.get(), job.length));
+                        if (use_stream_hash && stream_hash_valid && stream_hash && job.offset == stream_hash_offset) {
+                            stream_hash->update(job.slab.get(), job.length);
+                            stream_hash_offset += job.length;
+                        } else if (use_stream_hash) {
+                            stream_hash_valid = false;
+                        }
+                        write_target_handle_at(file_handle, job.offset, job.slab.get(), job.length);
+                        batch.push_back(BlockDigest{job.offset, job.length, h});
+                    } catch (...) {
+                        failed = true;
+                    }
+                }
+                return_slab(std::move(job.slab));
+            }
+
+            const uint64_t n_done = static_cast<uint64_t>(local_jobs.size());
+            const uint64_t rem = pending_write_jobs.fetch_sub(n_done, std::memory_order_acq_rel) - n_done;
+            if (failed) {
                 set_terminal(FastHttpOutcome::FAILED, TD_ERROR_STORAGE, "Destination write failed");
                 continue;
             }
-
-            batch.push_back(BlockDigest{job.offset, job.length, h});
-            const uint64_t rem = pending_write_jobs.fetch_sub(1, std::memory_order_acq_rel) - 1;
             if (rem == 0 || batch.size() >= 16) {
                 commit_blocks_batch(batch);
             }
@@ -807,8 +873,9 @@ struct FastHttpSession::Impl {
 
     bool acquire_work(uint32_t shard_idx, size_t shard_active_count, Range& out_range,
                       bool& out_fresh_connect, std::shared_ptr<ActiveRecord>& out_rec,
-                      uint64_t& out_lease, bool& out_all_done) {
+                      uint64_t& out_lease, uint32_t& out_ceiling, bool& out_all_done) {
         out_all_done = false;
+        out_ceiling = 1;
         const auto now = Clock::now();
         std::unique_lock lk(mu);
         if (outcome.load(std::memory_order_acquire) != static_cast<uint8_t>(FastHttpOutcome::RUNNING)) return false;
@@ -829,11 +896,13 @@ struct FastHttpSession::Impl {
         }
 
         const uint32_t ceiling = current_ceiling_locked(now);
+        out_ceiling = ceiling;
         const uint32_t total_active = static_cast<uint32_t>(active_records.size());
         if (total_active >= ceiling) return false;
 
-        const uint32_t shard_share = (ceiling + shard_count - 1) / shard_count;
-        if (shard_count > 1 && shard_active_count >= shard_share && total_active + 1 >= ceiling) return false;
+        const uint32_t sc = active_shard_count.load(std::memory_order_acquire);
+        const uint32_t shard_share = (ceiling + sc - 1) / sc;
+        if (sc > 1 && shard_active_count >= shard_share) return false;
 
         occupied_scratch = coverage;
         for (const auto& a : active_records) {
@@ -860,10 +929,23 @@ struct FastHttpSession::Impl {
                 if (!cfg.dynamic_split) {
                     req_window = std::max<uint64_t>(65536ULL, cfg.window);
                 } else {
-                    const uint64_t span_cap = cfg.window >= 1024ULL * 1024
+                    uint64_t span_cap = cfg.window >= 1024ULL * 1024
                         ? std::min<uint64_t>(cfg.window, 64ULL * 1024 * 1024)
                         : 32ULL * 1024 * 1024;
                     const SourceEstimate* sample = source_speed.fresh(now) ? &source_speed : nullptr;
+#ifdef _WIN32
+                    // Windows NTFS SetEndOfFile does not advance ValidDataLength, so jumping far
+                    // ahead on ultra-low-RTT local/LAN links (<15 ms network TTFB) stalls on
+                    // synchronous NTFS zero-fill. Keep 4 MiB sequential locality on local NTFS
+                    // while giving WAN links (>=15 ms network TTFB) full 32 MiB long Ranges.
+                    const uint64_t fb_us = first_byte_us_sum.load(std::memory_order_relaxed);
+                    const uint64_t fin_n = std::max<uint64_t>(1ULL, finished_requests.load(std::memory_order_relaxed));
+                    const bool is_local_ntfs = (fb_us > 0 && (fb_us / fin_n) < 15000ULL) &&
+                        (!sample || sample->startup_seconds < 0.015);
+                    if (is_local_ntfs && ceiling <= 16) {
+                        span_cap = std::min<uint64_t>(span_cap, 4ULL * 1024 * 1024);
+                    }
+#endif
                     const uint64_t span_occupied = (finished_requests.load(std::memory_order_relaxed) == 0 && lim < 16ULL * 1024 * 1024)
                         ? coverage.bytes()
                         : occupied_scratch.bytes();
@@ -903,7 +985,9 @@ struct FastHttpSession::Impl {
             if (boundary > gap->begin) gap->end = std::min(gap->end, boundary);
         }
 
-        const uint64_t payload_lease = ResourceDomain::request_buffer_bytes;
+        const uint64_t payload_lease = pool_lease_id != 0
+            ? ResourceDomain::fast_request_buffer_bytes
+            : ResourceDomain::request_buffer_bytes;
         const uint64_t lease = process_resources().acquire(cfg.budget_key, cfg.host_limit, 1, payload_lease);
         if (!lease) return false;
 
@@ -1515,7 +1599,7 @@ struct FastHttpSession::Impl {
             return ok;
         };
 
-        auto open_conn = [&](std::unique_ptr<Conn>& c) -> bool {
+        auto open_conn = [&](std::unique_ptr<Conn>& c, uint32_t effective_ceiling) -> bool {
             if (!c->fresh_connect) {
                 SockFd warm = kInvalidSock;
                 {
@@ -1545,7 +1629,7 @@ struct FastHttpSession::Impl {
             SockFd s = ::socket(addr.family, addr.socktype, addr.protocol);
             if (s == kInvalidSock) return false;
             if (!set_nonblocking(s)) { close_sock(s); return false; }
-            configure_socket(s, std::min(cfg.connections, cfg.host_limit));
+            configure_socket(s, effective_ceiling);
             const int rc = ::connect(s, reinterpret_cast<const sockaddr*>(&addr.storage), addr.length);
             if (rc == 0) {
                 c->fd = s;
@@ -1586,14 +1670,27 @@ struct FastHttpSession::Impl {
             return 1;
         };
 
+        auto push_conn = [&](std::unique_ptr<Conn> c) {
+            c->shard_slot = conns.size();
+            conns.push_back(std::move(c));
+        };
+        auto erase_conn_at = [&](size_t idx) {
+            if (idx + 1 < conns.size()) {
+                conns[idx] = std::move(conns.back());
+                conns[idx]->shard_slot = idx;
+            }
+            conns.pop_back();
+        };
+
         auto spawn_work = [&]() {
             while (!should_stop()) {
                 Range r{};
                 bool fresh = false;
                 std::shared_ptr<ActiveRecord> rec;
                 uint64_t lease = 0;
+                uint32_t cur_ceiling = 1;
                 bool all_done = false;
-                if (!acquire_work(shard_idx, conns.size(), r, fresh, rec, lease, all_done)) {
+                if (!acquire_work(shard_idx, conns.size(), r, fresh, rec, lease, cur_ceiling, all_done)) {
                     if (all_done) {
                         if (stream_hash_valid && stream_hash && total >= 0 && stream_hash_offset == static_cast<uint64_t>(total)) {
                             stream_sha256_hex = stream_hash->finish();
@@ -1602,6 +1699,7 @@ struct FastHttpSession::Impl {
                     }
                     break;
                 }
+                if (cur_ceiling >= 32) ensure_shards_for(cur_ceiling);
                 auto c = std::make_unique<Conn>();
                 c->assigned = r;
                 c->cursor = r.begin;
@@ -1612,7 +1710,7 @@ struct FastHttpSession::Impl {
                 c->started_at = Clock::now();
                 c->last_io_at = c->started_at;
                 c->req_buf = build_request(r);
-                if (!open_conn(c)) {
+                if (!open_conn(c, cur_ceiling)) {
                     release_active(c->active, c->lease_id, false, true, false, 0, c->assigned.begin, c->cursor, c->assigned.end, c->started_at, c->first_byte_at, true);
                     break;
                 }
@@ -1625,13 +1723,13 @@ struct FastHttpSession::Impl {
                         continue;
                     }
                 }
-                conns.push_back(std::move(c));
+                push_conn(std::move(c));
             }
         };
 
         // Drain body bytes directly into a pooled zero-copy slab and hand off to single async writer thread.
         auto drain_body = [&](Conn& c) -> int {
-            const bool single_conn = (shard_count == 1 && conns.size() == 1);
+            const bool single_conn = (active_shard_count.load(std::memory_order_relaxed) == 1 && conns.size() == 1);
             size_t total_drained_this_turn = 0;
             const size_t turn_limit = single_conn ? (2 * 1024 * 1024) : block_cap;
 
@@ -1713,7 +1811,7 @@ struct FastHttpSession::Impl {
 
                 if (filled > 0) {
                     const bool carry_old = c.carry_started_at != Clock::time_point{} && (now - c.carry_started_at) >= std::chrono::milliseconds(150);
-                    if (filled >= kMinDirectFlush || at_end || hit_eof || hit_err || carry_old || is_speed_limited()) {
+                    if (filled >= min_direct_flush || at_end || hit_eof || hit_err || carry_old || is_speed_limited()) {
                         if (!submit_slab_write(c, std::move(slab), filled)) return -2;
                         c.carry_started_at = {};
                         update_conn_rate(c, now);
@@ -1815,7 +1913,7 @@ struct FastHttpSession::Impl {
                                 if (take > 0) {
                                     const char* bp = c->hdr_buf.data() + hdr_total;
                                     const bool done_now = (c->cursor + take >= cur_end) || (c->has_content_length && take >= c->expected_body_len);
-                                    if (take >= kMinDirectFlush || done_now) {
+                                    if (take >= min_direct_flush || done_now) {
                                         if (!submit_copy_write(*c, bp, take)) {
                                             close_conn_sock(*c);
                                             release_active(c->active, c->lease_id, false, false, c->reused_conn, c->body_bytes, c->assigned.begin, c->cursor, c->assigned.end, c->started_at, c->first_byte_at, true);
@@ -1937,7 +2035,7 @@ struct FastHttpSession::Impl {
                     (void)flush_carry(*c);
                     c->forbid_reuse = true;
                     finish_conn(c, false, true);
-                    conns.erase(conns.begin() + static_cast<ptrdiff_t>(i));
+                    erase_conn_at(i);
                     continue;
                 }
                 if (!c->carry.empty() && c->carry_started_at != Clock::time_point{} &&
@@ -1945,7 +2043,7 @@ struct FastHttpSession::Impl {
                     if (!flush_carry(*c)) {
                         close_conn_sock(*c);
                         release_active(c->active, c->lease_id, false, false, c->reused_conn, c->body_bytes, c->assigned.begin, c->cursor, c->assigned.end, c->started_at, c->first_byte_at, true);
-                        conns.erase(conns.begin() + static_cast<ptrdiff_t>(i));
+                        erase_conn_at(i);
                         continue;
                     }
                 }
@@ -1969,7 +2067,7 @@ struct FastHttpSession::Impl {
                     }
                     ep_sync(*c, want);
                 }
-                std::array<epoll_event, 64> evs{};
+                std::array<epoll_event, 128> evs{};
                 const int nfds = ::epoll_wait(epfd, evs.data(), static_cast<int>(evs.size()), wait_ms);
                 if (nfds > 0) {
                     for (int k = 0; k < nfds; ++k) {
@@ -1978,13 +2076,13 @@ struct FastHttpSession::Impl {
                             continue;
                         }
                         auto* raw = static_cast<Conn*>(evs[k].data.ptr);
-                        auto it = std::find_if(conns.begin(), conns.end(), [&](const auto& p) { return p.get() == raw; });
-                        if (it == conns.end()) continue;
+                        const size_t slot = raw->shard_slot;
+                        if (slot >= conns.size() || conns[slot].get() != raw) continue;
                         const bool rd = (evs[k].events & (EPOLLIN | EPOLLRDHUP | EPOLLHUP)) != 0;
                         const bool wr = (evs[k].events & EPOLLOUT) != 0;
                         const bool er = (evs[k].events & (EPOLLERR | EPOLLHUP)) != 0;
-                        if (!handle_conn_io(*it, rd, wr, er)) {
-                            conns.erase(it);
+                        if (!handle_conn_io(conns[slot], rd, wr, er)) {
+                            erase_conn_at(slot);
                         }
                         if (should_stop()) break;
                     }
@@ -2025,13 +2123,14 @@ struct FastHttpSession::Impl {
                         for (size_t k = 0; k < pfds.size(); ++k) {
                             const auto rev = pfds[k].revents;
                             if (!rev) continue;
-                            auto it = std::find_if(conns.begin(), conns.end(), [&](const auto& p) { return p.get() == map_c[k]; });
-                            if (it == conns.end()) continue;
+                            auto* raw = map_c[k];
+                            const size_t slot = raw->shard_slot;
+                            if (slot >= conns.size() || conns[slot].get() != raw) continue;
                             const bool rd = (rev & (POLLRDNORM | POLLHUP)) != 0;
                             const bool wr = (rev & POLLWRNORM) != 0;
                             const bool er = (rev & (POLLERR | POLLHUP | POLLNVAL)) != 0;
-                            if (!handle_conn_io(*it, rd, wr, er)) {
-                                conns.erase(it);
+                            if (!handle_conn_io(conns[slot], rd, wr, er)) {
+                                erase_conn_at(slot);
                             }
                             if (should_stop()) break;
                         }
@@ -2062,13 +2161,14 @@ struct FastHttpSession::Impl {
                     const auto rev = pfds[k].revents;
                     if (!rev) continue;
                     if (!map_c[k]) { wakes[shard_idx]->drain(); continue; }
-                    auto it = std::find_if(conns.begin(), conns.end(), [&](const auto& p) { return p.get() == map_c[k]; });
-                    if (it == conns.end()) continue;
+                    auto* raw = map_c[k];
+                    const size_t slot = raw->shard_slot;
+                    if (slot >= conns.size() || conns[slot].get() != raw) continue;
                     const bool rd = (rev & (POLLIN | POLLHUP)) != 0;
                     const bool wr = (rev & POLLOUT) != 0;
                     const bool er = (rev & (POLLERR | POLLHUP | POLLNVAL)) != 0;
-                    if (!handle_conn_io(*it, rd, wr, er)) {
-                        conns.erase(it);
+                    if (!handle_conn_io(conns[slot], rd, wr, er)) {
+                        erase_conn_at(slot);
                     }
                     if (should_stop()) break;
                 }

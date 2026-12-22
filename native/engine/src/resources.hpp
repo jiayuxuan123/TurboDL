@@ -17,6 +17,8 @@ struct ResourceBusy:std::runtime_error {using std::runtime_error::runtime_error;
 class ResourceDomain {
 public:
     static constexpr uint64_t request_buffer_bytes=81920;
+    static constexpr uint64_t min_request_buffer_bytes=16384;
+    static constexpr uint64_t fast_request_buffer_bytes=24576;
     uint64_t join(uint32_t connections,uint64_t buffers,uint64_t bytes_per_second=0,uint32_t tasks=64,std::function<void()> wake={});
     void leave(uint64_t owner);
     uint64_t acquire(const std::string& origin,uint32_t host_limit,uint32_t socket_weight=1,uint64_t payload_bytes=request_buffer_bytes);
@@ -37,6 +39,8 @@ public:
     void release_task(uint64_t id);
     uint64_t acquire_processing(uint64_t bytes);
     void release_processing(uint64_t lease);
+    uint64_t acquire_pool(uint64_t bytes);
+    void release_pool(uint64_t lease);
     struct Snapshot {uint64_t tasks,connections,buffers,external_transfers,queued_tasks;};
     Snapshot snapshot();
 private:
@@ -59,6 +63,7 @@ private:
     std::deque<uint64_t> task_queue_;
     uint64_t next_task_=0;
     std::map<uint64_t,uint64_t> processing_;
+    std::map<uint64_t,uint64_t> pools_;
     uint32_t connections_=0;
     std::atomic<bool> limiter_enabled_{false};
     std::atomic<bool> has_cooldowns_{false};

@@ -351,6 +351,12 @@ Journal::Journal(const fs::path& path):dir_(path.parent_path()){
     try{Statement v(db_,"PRAGMA user_version");if(sqlite3_step(v.s)!=SQLITE_ROW || sqlite3_column_int(v.s,0)>1)throw std::runtime_error("Unsupported checkpoint version");}catch(...){sqlite3_close(db_);db_=nullptr;throw;}
     const char* setup="PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-4096;PRAGMA mmap_size=0;PRAGMA journal_size_limit=8388608;PRAGMA wal_autocheckpoint=4000;CREATE TABLE IF NOT EXISTS task_checkpoints(stable_key TEXT PRIMARY KEY,target TEXT NOT NULL,etag TEXT NOT NULL,expected_sha256 TEXT NOT NULL,source_origin TEXT NOT NULL,durable INTEGER NOT NULL CHECK(durable>=0),total INTEGER NOT NULL);CREATE TABLE IF NOT EXISTS block_digests(stable_key TEXT NOT NULL,offset INTEGER NOT NULL,length INTEGER NOT NULL,sha256 TEXT NOT NULL,PRIMARY KEY(stable_key,offset));PRAGMA user_version=1;";
     if(sqlite3_exec(db_,setup,nullptr,nullptr,nullptr)!=SQLITE_OK){sqlite3_close(db_);db_=nullptr;throw std::runtime_error("Checkpoint initialization failed");}
+    // Avoid synchronous WAL checkpoint + fsync barrier on sqlite3_close() right
+    // behind a large target file's dirty page-cache flush. Any new reader still
+    // reads all committed WAL frames seamlessly, and long-lived engines compact
+    // via wal_autocheckpoint=4000 and compact_wal().
+    int persist_wal = 1;
+    (void)sqlite3_file_control(db_, "main", SQLITE_FCNTL_PERSIST_WAL, &persist_wal);
     try{
         load_stmt_=prepare_cached(db_,"SELECT target,etag,expected_sha256,source_origin,durable,total FROM task_checkpoints WHERE stable_key=?");
         upsert_task_stmt_=prepare_cached(db_,"INSERT INTO task_checkpoints(stable_key,target,etag,expected_sha256,source_origin,durable,total) VALUES(?,?,?,?,?,?,?) ON CONFLICT(stable_key) DO UPDATE SET target=excluded.target,etag=excluded.etag,expected_sha256=excluded.expected_sha256,source_origin=excluded.source_origin,durable=excluded.durable,total=excluded.total");

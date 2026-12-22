@@ -23,6 +23,7 @@ void ResourceDomain::leave(uint64_t owner){
         task_leases_.clear();task_queue_.clear();
         external_transfers_.clear();
         processing_.clear();
+        pools_.clear();
         tokens_=0;token_time_=std::chrono::steady_clock::now();
     }
     refresh_limiter_locked();wake_locked();
@@ -44,7 +45,7 @@ uint64_t ResourceDomain::acquire(const std::string& origin,uint32_t host_limit,u
         if(cooling->second>std::chrono::steady_clock::now())return 0;
         cooldowns_.erase(cooling);
     }
-    if(!weight || payload_bytes<request_buffer_bytes || weight>connections || connections_>connections-weight || buffers<payload_bytes || buffers_>buffers-payload_bytes || weight>host_limit || active>host_limit-weight)return 0;
+    if(!weight || payload_bytes<min_request_buffer_bytes || weight>connections || connections_>connections-weight || buffers<payload_bytes || buffers_>buffers-payload_bytes || weight>host_limit || active>host_limit-weight)return 0;
     auto id=++next_lease_;leases_[id]={origin,host_limit,weight,payload_bytes};connections_+=weight;buffers_+=payload_bytes;auto& entry=hosts_[origin];entry.active+=weight;entry.caps.insert(host_limit);return id;
 }
 void ResourceDomain::release_connection(uint64_t id){
@@ -155,5 +156,15 @@ uint64_t ResourceDomain::acquire_processing(uint64_t bytes){
 void ResourceDomain::release_processing(uint64_t id){
     std::lock_guard lock(mutex_);auto found=processing_.find(id);if(found==processing_.end())return;
     buffers_-=found->second;processing_.erase(found);wake_locked();
+}
+uint64_t ResourceDomain::acquire_pool(uint64_t bytes){
+    std::lock_guard lock(mutex_);if(!bytes)return 0;
+    uint64_t maximum=UINT64_MAX;for(const auto& [owner,value]:owners_){(void)owner;maximum=std::min(maximum,value.buffers);}
+    if(bytes>maximum || buffers_>maximum-bytes)return 0;
+    auto id=++next_lease_;pools_[id]=bytes;buffers_+=bytes;return id;
+}
+void ResourceDomain::release_pool(uint64_t id){
+    std::lock_guard lock(mutex_);auto found=pools_.find(id);if(found==pools_.end())return;
+    buffers_-=found->second;pools_.erase(found);wake_locked();
 }
 }

@@ -18,13 +18,24 @@ inline uint64_t range_span(uint64_t total, uint64_t remaining, uint32_t slots,
         ? slots
         : (idle ? idle : slots);
     auto fair = (remaining + workers - 1) / workers;
+    // Align spans >256 KiB to 4 KiB filesystem pages so initial parallel Range
+    // writes never trigger unaligned sub-page read-modify-write on ext4/NTFS,
+    // while keeping tight <256 KiB high-concurrency divisions exact.
+    auto align_page = [](uint64_t v) noexcept -> uint64_t {
+        return v > 262144ULL ? ((v + 4095ULL) & ~4095ULL) : v;
+    };
     if (total < 16 * 1024 * 1024) {
         const auto div = (remaining > (total * 3) / 4) ? slots : workers;
-        return std::clamp((remaining + div - 1) / div, min_span, max_span);
+        return std::clamp(align_page((remaining + div - 1) / div), min_span, max_span);
     }
     if (bytes_per_second <= 0)
-        return std::clamp(fair, min_span, max_span);
-    const double seconds = std::clamp(8 * startup_seconds, 1.25, 3.5);
+        return std::clamp(align_page(fair), min_span, max_span);
+    // On high-RTT WAN links (startup >= 25 ms), use longer streaming Ranges
+    // (4-12s) to eliminate repeated Range RTT stalls and prevent CDN/origin
+    // HTTP 429 request-rate storms; dynamic tail-splitting handles slow peers.
+    const double seconds = startup_seconds >= 0.025
+        ? std::clamp(16.0 * startup_seconds, 4.0, 12.0)
+        : std::clamp(8.0 * startup_seconds, 1.25, 3.5);
     const auto target = static_cast<uint64_t>(std::min<double>(max_span, bytes_per_second * seconds));
     // No request storm when very slow peers share a constrained link.
     const auto span = std::min(std::max<uint64_t>(target, std::min<uint64_t>(512 * 1024, max_span)), fair);

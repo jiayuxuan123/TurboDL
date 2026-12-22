@@ -68,7 +68,7 @@ void help() {
         << "tdl-vnext --torrent FILE_OR_MAGNET -o DIRECTORY [OPTIONS]\n"
         << "tdl-vnext --metalink FILE -o FILE [--base-url URL] [--file-name NAME]\n"
 #ifndef TD_ENGINE_VERSION
-#define TD_ENGINE_VERSION "0.8.0"
+#define TD_ENGINE_VERSION "0.8.1"
 #endif
         << "Transfer: --connections N --auto-concurrency --fast-verify --compute-sha256 --sha256 HEX --known-size BYTES\n"
         << "          --stable-key KEY --checkpoint-dir DIR --retry N --window-bytes N\n"
@@ -186,7 +186,7 @@ int main(int argc,char** argv){
         uint32_t connections=16,flags=0,deadline_seconds=300,connect_timeout=15000,read_timeout=30000;
         uint32_t retry_count=3,http_version=0,media_protocol=TD_MEDIA_AUTO,segments=0,record_seconds=0;
         uint32_t seed_seconds=0,transfer_flags=0,network_flags=0;
-        uint64_t upload_limit=0,window=4*1024*1024,speed=0,max_bandwidth=0,max_segment_bytes=0;
+        uint64_t upload_limit=0,window=32*1024*1024,speed=0,max_bandwidth=0,max_segment_bytes=0;
         std::optional<int64_t> known_size;
         std::set<int32_t> file_indices;
         bool torrent=false,json_output=false,repair_mode=false,compute_sha256=false;
