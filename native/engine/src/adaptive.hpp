@@ -14,7 +14,9 @@ inline uint64_t range_span(uint64_t total, uint64_t remaining, uint32_t slots,
     const uint64_t max_span = std::clamp<uint64_t>(
         max_span_limit ? max_span_limit : (32ULL * 1024 * 1024), min_span, 64ULL * 1024 * 1024);
     if (slots <= 1) return total;
-    const auto workers = idle ? idle : slots;
+    const auto workers = (total > 16ULL * 1024 * 1024 && slots <= 32 && remaining > (total * 3) / 4)
+        ? slots
+        : (idle ? idle : slots);
     auto fair = (remaining + workers - 1) / workers;
     if (total < 16 * 1024 * 1024) {
         const auto div = (remaining > (total * 3) / 4) ? slots : workers;

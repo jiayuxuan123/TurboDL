@@ -68,7 +68,7 @@ void help() {
         << "tdl-vnext --torrent FILE_OR_MAGNET -o DIRECTORY [OPTIONS]\n"
         << "tdl-vnext --metalink FILE -o FILE [--base-url URL] [--file-name NAME]\n"
 #ifndef TD_ENGINE_VERSION
-#define TD_ENGINE_VERSION "0.7.0"
+#define TD_ENGINE_VERSION "0.7.1"
 #endif
         << "Transfer: --connections N --auto-concurrency --fast-verify --compute-sha256 --sha256 HEX --known-size BYTES\n"
         << "          --stable-key KEY --checkpoint-dir DIR --retry N --window-bytes N\n"

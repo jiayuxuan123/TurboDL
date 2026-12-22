@@ -3,7 +3,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")" && pwd)"
 out="${1:-$root/../../build/linux-x64}"
-version="${TD_VERSION:-0.7.0}"
+version="${TD_VERSION:-0.7.1}"
 jobs="${JOBS:-$(nproc 2>/dev/null || echo 2)}"
 
 if [[ "$(uname -sm)" != "Linux x86_64" ]]; then

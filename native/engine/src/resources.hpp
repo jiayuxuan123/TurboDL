@@ -21,6 +21,7 @@ public:
     void leave(uint64_t owner);
     uint64_t acquire(const std::string& origin,uint32_t host_limit,uint32_t socket_weight=1,uint64_t payload_bytes=request_buffer_bytes);
     uint64_t buffer_ceiling();
+    void release_connection(uint64_t lease);
     void release(uint64_t lease);
     uint64_t used_buffers();
     void cooldown(const std::string& origin,uint64_t milliseconds);

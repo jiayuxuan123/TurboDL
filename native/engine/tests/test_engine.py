@@ -1094,4 +1094,22 @@ class NativeEngineTests(EngineCase):
                 hashlib.file_digest(stream, 'sha256').hexdigest(),
             )
 
+    def test_four_connections_saturate_32mib_payload_with_zero_extra_wire_bytes(self):
+        self.server.wide_payload = DATA * 16
+        e = self.engine(connections=4)
+        o = TaskOptions(C.sizeof(TaskOptions), ABI, (self.url + '/per-conn-4').encode(),
+                        str(self.path / 'sat-32m-c4.bin').encode(), b'sat-32m-c4',
+                        None, None, 0, 4, 32 * 1024 * 1024, 1000, 10000)
+        tid = C.c_uint64()
+        self.assertEqual(0, self.lib.td_task_submit(e, C.byref(o), C.byref(tid)))
+        done = self.until(e, tid.value, lambda s: s.state in (COMPLETED, FAILED), timeout=20)
+        self.assertEqual(COMPLETED, done.state, done.message)
+        self.assertEqual(4, done.peak_active_requests, f'expected 4/4 active connections on 32 MiB, got {done.peak_active_requests}')
+        self.assertEqual(len(self.server.wide_payload), done.wire_bytes)
+        with (self.path / 'sat-32m-c4.bin').open('rb') as stream:
+            self.assertEqual(
+                hashlib.sha256(self.server.wide_payload).hexdigest(),
+                hashlib.file_digest(stream, 'sha256').hexdigest(),
+            )
+
 if __name__=='__main__':unittest.main(verbosity=2)

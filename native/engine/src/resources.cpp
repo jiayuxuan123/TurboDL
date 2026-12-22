@@ -47,11 +47,20 @@ uint64_t ResourceDomain::acquire(const std::string& origin,uint32_t host_limit,u
     if(!weight || payload_bytes<request_buffer_bytes || weight>connections || connections_>connections-weight || buffers<payload_bytes || buffers_>buffers-payload_bytes || weight>host_limit || active>host_limit-weight)return 0;
     auto id=++next_lease_;leases_[id]={origin,host_limit,weight,payload_bytes};connections_+=weight;buffers_+=payload_bytes;auto& entry=hosts_[origin];entry.active+=weight;entry.caps.insert(host_limit);return id;
 }
-void ResourceDomain::release(uint64_t id){
-    std::lock_guard lock(mutex_);auto lease=leases_.find(id);if(lease==leases_.end())return;
+void ResourceDomain::release_connection(uint64_t id){
+    std::lock_guard lock(mutex_);auto lease=leases_.find(id);if(lease==leases_.end() || lease->second.weight==0)return;
     auto it=hosts_.find(lease->second.origin);
     if(it!=hosts_.end()){it->second.active-=lease->second.weight;auto cap=it->second.caps.find(lease->second.cap);if(cap!=it->second.caps.end())it->second.caps.erase(cap);if(!it->second.active)hosts_.erase(it);}
-    connections_-=lease->second.weight;buffers_-=lease->second.bytes;leases_.erase(lease);wake_locked();
+    connections_-=lease->second.weight;lease->second.weight=0;wake_locked();
+}
+void ResourceDomain::release(uint64_t id){
+    std::lock_guard lock(mutex_);auto lease=leases_.find(id);if(lease==leases_.end())return;
+    if(lease->second.weight>0){
+        auto it=hosts_.find(lease->second.origin);
+        if(it!=hosts_.end()){it->second.active-=lease->second.weight;auto cap=it->second.caps.find(lease->second.cap);if(cap!=it->second.caps.end())it->second.caps.erase(cap);if(!it->second.active)hosts_.erase(it);}
+        connections_-=lease->second.weight;
+    }
+    buffers_-=lease->second.bytes;leases_.erase(lease);wake_locked();
 }
 uint64_t ResourceDomain::used_buffers(){std::lock_guard lock(mutex_);return buffers_;}
 void ResourceDomain::cooldown(const std::string& origin,uint64_t milliseconds){

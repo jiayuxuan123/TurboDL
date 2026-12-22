@@ -69,6 +69,19 @@ public:
     void clear_wakeup() noexcept {
         wakeup_pending_.store(false,std::memory_order_release);
     }
+    // Dekker-safe poll entry: only invoke curl_multi_wakeup() from worker threads
+    // when the reactor is actually sleeping inside curl_multi_poll().
+    bool enter_poll() noexcept {
+        reactor_sleeping_.store(true,std::memory_order_seq_cst);
+        if(wakeup_pending_.load(std::memory_order_seq_cst)){
+            reactor_sleeping_.store(false,std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    }
+    void leave_poll() noexcept {
+        reactor_sleeping_.store(false,std::memory_order_release);
+    }
     template<class F>auto submit(F&& f)->std::future<std::invoke_result_t<F>> {
         using Result=std::invoke_result_t<F>;
         auto task=std::make_shared<std::packaged_task<Result()>>(std::forward<F>(f));
@@ -172,7 +185,9 @@ private:
         WriteSlot* slot;
     };
     void notify_coalesced(){
-        if(notify_ && !wakeup_pending_.exchange(true,std::memory_order_acq_rel))notify_();
+        if(!notify_)return;
+        const bool was_pending=wakeup_pending_.exchange(true,std::memory_order_seq_cst);
+        if(!was_pending && reactor_sleeping_.load(std::memory_order_seq_cst))notify_();
     }
     void finish_slot(WriteSlot* slot,uint8_t done_state){
         slot->state.store(done_state,std::memory_order_seq_cst);
@@ -232,6 +247,7 @@ private:
     }
     std::function<void()> notify_;
     std::atomic<bool> wakeup_pending_{false};
+    std::atomic<bool> reactor_sleeping_{false};
 
     std::mutex meta_mutex_;
     std::condition_variable meta_ready_;
