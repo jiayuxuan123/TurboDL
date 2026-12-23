@@ -16,7 +16,16 @@ public:
         auto it=ranges_.lower_bound(begin);
         if(it!=ranges_.begin()) {
             auto previous=std::prev(it);
-            if(previous->second>=begin)it=previous;
+            if(previous->second>=begin){
+                // Sequential writes normally extend one node. Keep its allocation.
+                if(end<=previous->second)return;
+                if(it==ranges_.end() || it->first>end){
+                    bytes_+=end-previous->second;
+                    previous->second=end;
+                    return;
+                }
+                it=previous;
+            }
         }
         while(it!=ranges_.end() && it->first<=end) {
             begin=std::min(begin,it->first);end=std::max(end,it->second);

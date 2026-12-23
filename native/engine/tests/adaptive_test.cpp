@@ -37,6 +37,18 @@ int main(){
     CHECK(range_span(total,total,8,100*mib,0.1,0,4*mib)==4*mib);
     CHECK(td::next_span(total,0,8,3,&path,now+51s,4*mib)==4*mib);
     CHECK(td::next_span(total,0,8,3,&path,now+51s,64*mib)==64*mib);
+    // Discovery and a single buffered burst are not evidence of a stable path.
+    td::SourceEstimate trial;
+    trial.observe(60*mib,0.045,now,256*1024);
+    CHECK(td::transfer_span(64*mib,256*1024,4,1,&trial,now,32*mib)<=8*mib);
+    CHECK(td::transfer_span(64*mib,256*1024,4,1,&trial,now,2*mib)<=2*mib);
+    CHECK(td::transfer_span(total,0,1,0,nullptr,now,4*mib)==total);
+    trial.observe(24*mib,0.045,now+1s,8*mib);
+    trial.observe(24*mib,0.045,now+2s,8*mib);
+    CHECK(td::transfer_span(total,32*mib,4,0,&trial,now+2s,32*mib)>8*mib);
+    CHECK(td::transfer_span(total,32*mib,4,0,&trial,now+23s,32*mib)<=8*mib);
+    // No range-size cliff when startup time passes 25 ms.
+    CHECK(range_span(total,total,4,mib,0.025)<=range_span(total,total,4,mib,0.024)+65536);
     td::AdaptiveSlots slots;
     CHECK(slots.update(now,3,0,1,0)==3);
     slots={};

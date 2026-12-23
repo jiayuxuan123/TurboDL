@@ -30,12 +30,8 @@ inline uint64_t range_span(uint64_t total, uint64_t remaining, uint32_t slots,
     }
     if (bytes_per_second <= 0)
         return std::clamp(align_page(fair), min_span, max_span);
-    // On high-RTT WAN links (startup >= 25 ms), use longer streaming Ranges
-    // (4-12s) to eliminate repeated Range RTT stalls and prevent CDN/origin
-    // HTTP 429 request-rate storms; dynamic tail-splitting handles slow peers.
-    const double seconds = startup_seconds >= 0.025
-        ? std::clamp(16.0 * startup_seconds, 4.0, 12.0)
-        : std::clamp(8.0 * startup_seconds, 1.25, 3.5);
+    // Amortize startup without tripling the range on a noisy 24 -> 25 ms sample.
+    const double seconds = std::clamp(16.0 * startup_seconds, 1.25, 12.0);
     const auto target = static_cast<uint64_t>(std::min<double>(max_span, bytes_per_second * seconds));
     // No request storm when very slow peers share a constrained link.
     const auto span = std::min(std::max<uint64_t>(target, std::min<uint64_t>(512 * 1024, max_span)), fair);
@@ -48,15 +44,20 @@ struct SourceEstimate {
     using Clock=std::chrono::steady_clock;
     double bytes_per_second=0, startup_seconds=0;
     Clock::time_point last_completed_at{};
-    unsigned slow_samples=0;
+    unsigned slow_samples=0, sustained_samples=0;
 
     bool fresh(Clock::time_point now) const {
         return bytes_per_second>0 && now-last_completed_at<=std::chrono::seconds(20);
     }
 
-    void observe(double rate, double startup, Clock::time_point now) {
+    void observe(double rate, double startup, Clock::time_point now, uint64_t bytes=0) {
         if(now-last_completed_at>std::chrono::seconds(20)) *this={};
         last_completed_at=now;
+        if(bytes>=512*1024){
+            // Do not let a tiny discovery burst bias all subsequent body rates.
+            if(!sustained_samples)bytes_per_second=0;
+            sustained_samples=std::min(2u,sustained_samples+1);
+        }
         startup_seconds=startup_seconds==0?startup:0.8*startup_seconds+0.2*startup;
         if(bytes_per_second<=0){bytes_per_second=rate;return;}
         if(rate<bytes_per_second*0.25){
@@ -85,6 +86,24 @@ inline uint64_t next_span(uint64_t total,uint64_t occupied,uint32_t ceiling,uint
     const auto idle=ceiling>active?ceiling-active:0u;
     if(!sample || !sample->fresh(now))return range_span(total,remaining,ceiling,0,0,idle,max_span_limit);
     return range_span(total,remaining,ceiling,sample->bytes_per_second,sample->startup_seconds,idle,max_span_limit);
+}
+
+// A configured window is an upper bound. With a few peers, leave work
+// unassigned until real payloads demonstrate that long requests are worthwhile.
+// Keep the existing one-wave layout for small objects and high fan-out.
+inline uint64_t transfer_span(uint64_t total,uint64_t occupied,uint32_t ceiling,uint32_t active,
+                              const SourceEstimate* sample,SourceEstimate::Clock::time_point now,
+                              uint64_t limit){
+    constexpr uint64_t mib=1024*1024;
+    if(ceiling>1 && ceiling<=16 && total>=32*mib && limit>8*mib){
+        if(!sample || !sample->fresh(now) || sample->sustained_samples<2 || sample->slow_samples){
+            limit=8*mib;
+        }else if(sample->startup_seconds<0.015){
+            // On low-latency links avoid widely scattered writes at little RTT cost.
+            limit=std::min<uint64_t>(limit,16*mib);
+        }
+    }
+    return next_span(total,occupied,ceiling,active,sample,now,limit);
 }
 
 class AdaptiveSlots {

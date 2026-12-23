@@ -29,6 +29,15 @@ class CliTests(EngineCase):
             self.assertEqual(0 if ok else 4,final['error_code'])
             if ok:self.assertEqual(b'abc',out.read_bytes())
 
+    def test_low_speed_limit_finishes_without_disabling_the_limiter(self):
+        output=self.path/'paced.bin'
+        run=subprocess.run([self.executable(),self.url+'/file','-o',str(output),
+                            '--connections','1','--speed-limit','262144','--deadline','14',
+                            '--allow-loopback-fixture','--json'],capture_output=True,text=True,timeout=18)
+        self.assertEqual(0,run.returncode,run.stderr+run.stdout[-500:])
+        self.assertEqual(DATA,output.read_bytes())
+        self.assertGreater(json.loads(run.stdout.splitlines()[-1])['elapsed_ms'],7000)
+
     def test_cli_unicode_output_and_checkpoint_paths(self):
         output=self.path/'下载-🌤.bin'
         command=[self.executable(),self.url+'/file','-o',str(output),'--checkpoint-dir',str(self.path/'断点'),'--sha256',hashlib.sha256(DATA).hexdigest(),'--allow-loopback-fixture','--timeout','10']

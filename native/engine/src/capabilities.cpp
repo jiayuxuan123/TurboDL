@@ -13,7 +13,7 @@ std::string quoted(const char* input) {
     return out+'\"';
 }
 #ifndef TD_ENGINE_VERSION
-#define TD_ENGINE_VERSION "0.8.1"
+#define TD_ENGINE_VERSION "0.8.2-beta.1"
 #endif
 std::string report() {
     const auto* info=curl_version_info(CURLVERSION_NOW);

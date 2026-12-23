@@ -34,7 +34,7 @@
 #endif
 
 #ifndef TD_ENGINE_VERSION
-#define TD_ENGINE_VERSION "0.8.0"
+#define TD_ENGINE_VERSION "0.8.2-beta.1"
 #endif
 namespace {
 using Clock=std::chrono::steady_clock;
@@ -1029,7 +1029,7 @@ struct td_engine {
             auto& speed=t.speeds[r.source_identity];
             if(!r.forbid_reuse){
                 const auto startup=std::chrono::duration<double>(r.first_byte_at-r.started_at).count();
-                speed.observe(measured,startup,finished_at);
+                speed.observe(measured,startup,finished_at,r.body_bytes);
             }
             if(source.rate_limit_ceiling>0 && r.started_at>source.last_rate_limit_wave){
                 ++source.clean_completions_since_limit;
@@ -1718,7 +1718,7 @@ struct td_engine {
                 }else{
                     const auto* sample=t.sources.size()==1 && !t.speeds.empty()?&t.speeds.begin()->second:nullptr;
                     const uint64_t span_cap=t.window>=1024ULL*1024?std::min<uint64_t>(t.window,64ULL*1024*1024):32ULL*1024*1024;
-                    request_window=td::next_span(total,occupied.bytes(),ceiling,
+                    request_window=td::transfer_span(total,occupied.bytes(),ceiling,
                                                  active_net,sample,now,span_cap);
                     if((t.auto_concurrency || t.slow_start) && ceiling<max_ceiling && (!sample || !sample->fresh(now))){
                         const uint32_t probe_slots=std::min(max_ceiling,std::max<uint32_t>(ceiling*2u,8u));
