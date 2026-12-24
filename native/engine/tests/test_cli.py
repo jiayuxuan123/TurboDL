@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import threading
 import unittest
 from test_engine import DATA,EngineCase
 
@@ -37,6 +38,40 @@ class CliTests(EngineCase):
         self.assertEqual(0,run.returncode,run.stderr+run.stdout[-500:])
         self.assertEqual(DATA,output.read_bytes())
         self.assertGreater(json.loads(run.stdout.splitlines()[-1])['elapsed_ms'],7000)
+
+    def test_known_size_still_starts_peer_ranges_before_body(self):
+        for transport_args in ([], ['--username', 'fixture']):
+            with self.subTest(transport_args=transport_args):
+                self.server.header_peer=threading.Event()
+                self.server.header_peer_released=False
+                output=self.path/('compat.bin' if transport_args else 'fast.bin')
+                run=subprocess.run([self.executable(),self.url+'/header-gate','-o',str(output),
+                                    '--connections','4','--known-size',str(len(DATA)),
+                                    '--allow-loopback-fixture','--deadline','10','--json',
+                                    *transport_args],capture_output=True,text=True,timeout=14)
+                self.assertEqual(0,run.returncode,run.stderr+run.stdout[-500:])
+                self.assertTrue(self.server.header_peer_released)
+                self.assertEqual(DATA,output.read_bytes())
+
+    def test_empty_peer_recovers_after_other_ranges_complete(self):
+        for endpoint in ('peer-before-headers','peer-before-body'):
+            for transport_args in ([], ['--username','fixture']):
+                with self.subTest(endpoint=endpoint,transport_args=transport_args):
+                    self.server.waiting_peer=threading.Event()
+                    self.server.release_peer=threading.Event()
+                    filename=endpoint+('-compat.bin' if transport_args else '-fast.bin')
+                    output=self.path/filename
+                    try:
+                        run=subprocess.run([self.executable(),self.url+'/'+endpoint,'-o',str(output),
+                                            '--connections','4','--read-timeout-ms','15000','--retry','1',
+                                            '--allow-loopback-fixture','--deadline','6','--json',
+                                            *transport_args],capture_output=True,text=True,timeout=10)
+                        self.assertTrue(self.server.waiting_peer.is_set())
+                        self.assertEqual(0,run.returncode,run.stderr+run.stdout[-500:])
+                        self.assertEqual(DATA,output.read_bytes())
+                        self.assertEqual(len(DATA),json.loads(run.stdout.splitlines()[-1])['wire_bytes'])
+                    finally:
+                        self.server.release_peer.set()
 
     def test_cli_unicode_output_and_checkpoint_paths(self):
         output=self.path/'下载-🌤.bin'

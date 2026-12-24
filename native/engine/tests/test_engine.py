@@ -51,6 +51,7 @@ def load():
     lib.td_engine_create.argtypes=[C.POINTER(Options),C.POINTER(C.c_void_p)]
     lib.td_engine_destroy.argtypes=[C.c_void_p]
     lib.td_engine_set_speed_limit.argtypes=[C.c_void_p,C.c_uint64]
+    lib.td_task_set_speed_limit.argtypes=[C.c_void_p,C.c_uint64,C.c_uint64]
     lib.td_task_submit.argtypes=[C.c_void_p,C.POINTER(TaskOptions),C.POINTER(C.c_uint64)]
     lib.td_task_query.argtypes=[C.c_void_p,C.c_uint64,C.POINTER(Snapshot)]
     lib.td_task_control.argtypes=[C.c_void_p,C.c_uint64,C.c_uint32]
@@ -121,7 +122,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if self.path=='/small-slow-first':payload=DATA[:49152]
         if self.path=='/ed2k-abc':payload=b'abc'
         if self.path=='/changing-validator':payload=DATA[:512*1024]
-        if self.path in ('/wide-range','/uniform-tail','/quark-throttle','/recover-503','/dual-tail-crawl','/per-conn-4'):payload=self.server.wide_payload
+        if self.path in ('/wide-range','/uniform-tail','/quark-throttle','/recover-503','/dual-tail-crawl','/per-conn-4','/mixed-tail'):payload=self.server.wide_payload
         etag='"fixture-v1"'
         if self.path=='/changed':payload=bytes(b^0x5a for b in DATA);etag='"fixture-v2"'
         if self.path=='/flaky-origin' and getattr(self.server,'corrupt_origin',False):
@@ -137,6 +138,15 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if start>=len(payload):
             self.send_response(416);self.send_header('Content-Length','0');self.end_headers();return
         body=payload[start:end+1]
+        waiting = self.path in ('/peer-before-headers','/peer-before-body') and start==262144
+        if waiting:
+            with self.lock:
+                waiting = not self.server.waiting_peer.is_set()
+                self.server.waiting_peer.set()
+            if waiting and self.path=='/peer-before-headers':
+                self.server.release_peer.wait(9)
+                self.close_connection=True
+                return
         if self.path=='/burst-503' and start>0:
             with self.lock:
                 reject=self.server.burst_503_count<self.server.burst_503.parties
@@ -190,6 +200,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if ranged:self.send_header('Content-Range',f'bytes {start}-{end}/{len(payload)}')
         self.end_headers()
         try:
+            if waiting:
+                self.server.release_peer.wait(9)
+                self.close_connection=True
+                return
             if self.path=='/silent-with-active-peer':
                 if start==0:
                     self.wfile.write(body[:65536])
@@ -288,6 +302,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     time.sleep(.006)
                 if self.path=='/per-conn-4':
                     time.sleep(.0015)
+                if self.path=='/mixed-tail':
+                    time.sleep(.05 if start==65536 else .011)
                 if self.path in ('/slow','/changed','/no-validator','/sparse','/short-once','/burst-503','/transient-416'):
                     time.sleep(.012 if self.path=='/sparse' and start==0 else .004)
         except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):pass
@@ -684,6 +700,32 @@ class NativeEngineTests(EngineCase):
         finally:
             self.server.release_headers.set()
 
+    def test_route_change_does_not_spend_network_retry_budget(self):
+        self.server.waiting_headers=threading.Event()
+        self.server.release_headers=threading.Event()
+        engine=self.engine(connections=4)
+        policy=Policy(C.sizeof(Policy),ABI,0,4,None)
+        options=ExtendedOptions()
+        options.struct_size=C.sizeof(options)
+        options.abi_version=ABI
+        options.url=(self.url+'/waiting-headers').encode()
+        options.destination=str(self.path/'route.bin').encode()
+        options.stable_key=b'route-no-retries'
+        options.connections=4
+        options.request_window_bytes=256*1024
+        options.read_timeout_ms=15000
+        options.policy=C.pointer(policy)
+        task=C.c_uint64()
+        try:
+            self.assertEqual(0,self.lib.td_task_submit(engine,C.cast(C.byref(options),C.POINTER(TaskOptions)),C.byref(task)))
+            self.assertTrue(self.server.waiting_headers.wait(3))
+            self.assertEqual(0,self.lib.td_engine_network_changed(engine))
+            done=self.until(engine,task.value,lambda snapshot:snapshot.state in (COMPLETED,FAILED),timeout=4)
+            self.assertEqual(COMPLETED,done.state,done.message)
+            self.assertEqual(DATA,(self.path/'route.bin').read_bytes())
+        finally:
+            self.server.release_headers.set()
+
     def test_default_route_change_reassigns_blocked_ranges(self):
         self.server.all_stalled_attempts = {}
         self.server.all_stalled_release = threading.Event()
@@ -935,6 +977,39 @@ class NativeEngineTests(EngineCase):
         da=self.until(e,a,lambda s:s.state in (COMPLETED,FAILED));db=self.until(e,b,lambda s:s.state in (COMPLETED,FAILED))
         self.assertEqual(COMPLETED,da.state,da.message);self.assertEqual(COMPLETED,db.state,db.message)
 
+    def test_compat_task_limit_leaves_global_bandwidth_for_another_task(self):
+        engine=self.engine(connections=4)
+        self.assertEqual(0,self.lib.td_engine_set_speed_limit(engine,1024*1024))
+        network=NetworkOptions()
+        network.struct_size=C.sizeof(network)
+        network.abi_version=ABI
+        network.username=b'fixture'
+        tasks=[]
+        for key in ('paced','free'):
+            options=ExtendedOptions()
+            options.struct_size=C.sizeof(options)
+            options.abi_version=ABI
+            options.network=C.pointer(network)
+            options.url=(self.url+'/file').encode()
+            options.destination=str(self.path/(key+'.bin')).encode()
+            options.stable_key=key.encode()
+            options.connections=1
+            options.request_window_bytes=1024*1024
+            task=C.c_uint64()
+            self.assertEqual(0,self.lib.td_task_submit(engine,C.cast(C.byref(options),C.POINTER(TaskOptions)),C.byref(task)))
+            tasks.append(task.value)
+            if key=='paced':
+                self.assertEqual(0,self.lib.td_task_set_speed_limit(engine,task.value,64*1024))
+        done=self.until(engine,tasks[1],lambda snapshot:snapshot.state in (COMPLETED,FAILED),timeout=5)
+        self.assertEqual(COMPLETED,done.state,done.message)
+        self.assertLess(self.query(engine,tasks[0]).downloaded_bytes,512*1024)
+        self.assertEqual(0,self.lib.td_task_set_speed_limit(engine,tasks[0],0))
+        self.assertEqual(0,self.lib.td_engine_set_speed_limit(engine,0))
+        done=self.until(engine,tasks[0],lambda snapshot:snapshot.state in (COMPLETED,FAILED))
+        self.assertEqual(COMPLETED,done.state,done.message)
+        for key in ('paced','free'):
+            self.assertEqual(DATA,(self.path/(key+'.bin')).read_bytes())
+
     def test_source_byte_range_is_projected_into_its_own_file(self):
         e=self.engine();projected=DATA[12345:456789]
         slice=RequestSlice(C.sizeof(RequestSlice),ABI,12345,len(projected))
@@ -1093,6 +1168,19 @@ class NativeEngineTests(EngineCase):
                 hashlib.sha256(self.server.wide_payload).hexdigest(),
                 hashlib.file_digest(stream, 'sha256').hexdigest(),
             )
+
+    def test_high_cap_shares_a_slow_final_range(self):
+        self.server.wide_payload=DATA*16
+        self.server.socket.listen(64)
+        engine=self.engine(connections=32,buffers=64*1024*1024)
+        task=self.submit(engine,'/mixed-tail',connections=32,sha=False,read_timeout_ms=12000)
+        done=self.until(engine,task,lambda snapshot:snapshot.state in (COMPLETED,FAILED),timeout=5.5)
+        self.assertEqual(COMPLETED,done.state,done.message)
+        self.assertEqual(self.server.wide_payload,(self.path/'task.bin').read_bytes())
+        self.assertEqual(len(self.server.wide_payload),done.wire_bytes)
+        with Fixture.lock:
+            starts=[int(row[1].split('=')[1].split('-')[0]) for row in Fixture.requests if row[0]=='/mixed-tail']
+        self.assertTrue(any(65536<offset<1024*1024 for offset in starts),starts)
 
     def test_four_connections_saturate_32mib_payload_with_zero_extra_wire_bytes(self):
         self.server.wide_payload = DATA * 16

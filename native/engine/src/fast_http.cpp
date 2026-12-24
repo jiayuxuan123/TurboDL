@@ -234,6 +234,7 @@ void configure_socket(SockFd s, uint32_t total_slots) noexcept {
 }
 
 struct ActiveRecord {
+    std::mutex boundary;
     uint64_t id = 0;
     uint64_t begin = 0;
     std::atomic<uint64_t> cursor{0};
@@ -358,11 +359,13 @@ struct FastHttpSession::Impl {
     std::map<uint64_t, RangeRetry> range_retries;
     std::set<uint64_t> fresh_connect_offsets;
     std::vector<std::shared_ptr<ActiveRecord>> active_records;
+    uint32_t throughput_recycles = 0;
     uint64_t next_active_id = 1;
 
     std::string etag;
     std::string validator_origin;
     int64_t total = -1;
+    bool caller_known_size = false;
     bool whole_file = false;
     bool identity_checked = false;
     std::atomic<bool> range_supported{false};
@@ -473,6 +476,7 @@ struct FastHttpSession::Impl {
         etag = cfg.etag;
         validator_origin = cfg.validator_origin;
         total = cfg.total;
+        caller_known_size = cfg.total >= 0;
         whole_file = cfg.whole_file;
         identity_checked = cfg.identity_checked;
         range_supported = cfg.range_supported;
@@ -937,7 +941,10 @@ struct FastHttpSession::Impl {
         const uint64_t lim = total >= 0 ? static_cast<uint64_t>(total) : kMaxOffset;
         uint64_t req_window = lim;
         if (!whole_file) {
-            if (total < 0) {
+            if (caller_known_size && total > 0 && !source_speed.fresh(now)) {
+                req_window = discovery_span_for_size(static_cast<uint64_t>(total), cfg.connections,
+                                                     cfg.window, kMaxOffset);
+            } else if (total < 0) {
                 req_window = discovery_span(cfg.connections, cfg.window, kMaxOffset);
             } else if (total > 0 && ceiling > 1) {
                 if (!cfg.dynamic_split) {
@@ -1030,8 +1037,6 @@ struct FastHttpSession::Impl {
 
     std::optional<Range> try_split_tail_locked(Clock::time_point now, uint64_t& lease) {
         if (is_speed_limited()) return std::nullopt;
-        // High-concurrency tasks (c >= 32) only split severe 6x slow outliers with >=1.0s ETA
-        // so healthy wave-1 connections are never cannibalized or aborted mid-stream.
         const bool high_concurrency = std::min(cfg.connections, cfg.host_limit) >= 32;
         const bool large_file = total >= 16LL * 1024 * 1024;
         const uint8_t max_splits = large_file ? 10 : 6;
@@ -1091,7 +1096,11 @@ struct FastHttpSession::Impl {
             const double eta = static_cast<double>(remaining) / slow_bps;
             const double age = std::chrono::duration<double>(now - first).count();
             const bool outlier = large_file && has_sample && measured_bps > 0 && ref_speed >= slow_bps * 6.0 && a->body_bytes.load(std::memory_order_relaxed) >= 8192;
-            if (high_concurrency && (!outlier || eta < 1.0)) continue;
+            if (high_concurrency) {
+                const bool slow_tail = age >= (active_records.size() <= 6 ? 1.0 : 0.5) &&
+                    has_sample && measured_bps > 0 && ref_speed >= 2.5 * slow_bps;
+                if (eta < 1.0 || (!outlier && !slow_tail)) continue;
+            }
             if (large_file) {
                 if (has_sample && !outlier && ref_speed < slow_bps * 2.5 && eta < 0.85) continue;
                 if (age < std::max(!outlier ? 0.25 : 0.15, helper_startup * 1.5) || eta <= std::max(has_sample ? 0.30 : 0.25, helper_startup * 2.0)) continue;
@@ -1119,8 +1128,10 @@ struct FastHttpSession::Impl {
             }
         }
         if (!best) return std::nullopt;
+        std::lock_guard boundary(best->boundary);
         const uint64_t old_end = best->end.load(std::memory_order_relaxed);
-        const uint64_t cur_now = best->cursor.load(std::memory_order_relaxed);
+        const uint64_t cur_now = std::max(best->cursor.load(std::memory_order_relaxed),
+                                          best->begin + best->body_bytes.load(std::memory_order_relaxed));
         const uint64_t cut = std::max<uint64_t>(best_cut, cur_now + 16384ULL);
         if (cut >= old_end) return std::nullopt;
         // A busy shared budget must not strand the old request's suffix.
@@ -1198,7 +1209,7 @@ struct FastHttpSession::Impl {
                         bool ok, bool network_err, bool reused, uint64_t body_bytes,
                         uint64_t range_begin, uint64_t cursor_now, uint64_t range_end,
                         Clock::time_point started_at, Clock::time_point first_byte_at,
-                        bool was_forbid_reuse) {
+                        bool was_forbid_reuse, bool reschedule = false) {
         if (lease_id) process_resources().release(lease_id);
         active_requests.fetch_sub(1, std::memory_order_relaxed);
         finished_requests.fetch_add(1, std::memory_order_relaxed);
@@ -1238,6 +1249,9 @@ struct FastHttpSession::Impl {
                     check_completion_locked(all_done);
                     if (!all_done) wake_peers = true;
                 }
+            } else if (reschedule) {
+                rebuild_occupied = true;
+                wake_peers = true;
             } else if (network_err) {
                 uint32_t attempts = 0;
                 if (auto prev = range_retries.find(range_begin); prev != range_retries.end()) {
@@ -1508,6 +1522,8 @@ struct FastHttpSession::Impl {
 
     // Zero-copy async submit: hands the already-filled slab straight to the single writer thread.
     bool submit_slab_write(Conn& c, std::unique_ptr<char[]> slab, size_t len) {
+        std::unique_lock boundary(c.active->boundary, std::defer_lock);
+        if (max_shards > 1) boundary.lock();
         const auto end = c.active->end.load(std::memory_order_acquire);
         const auto remaining = end > c.cursor ? end - c.cursor : 0;
         if (len > remaining) {
@@ -1520,6 +1536,7 @@ struct FastHttpSession::Impl {
         }
         const uint64_t write_off = c.cursor;
         if (cfg.maximum_bytes && (write_off > cfg.maximum_bytes || len > cfg.maximum_bytes - write_off)) {
+            if (boundary.owns_lock()) boundary.unlock();
             return_slab(std::move(slab));
             set_terminal(FastHttpOutcome::FAILED, TD_ERROR_POLICY, "Response exceeds task byte limit");
             return false;
@@ -1528,6 +1545,7 @@ struct FastHttpSession::Impl {
         c.body_bytes += len;
         c.active->cursor.store(c.cursor, std::memory_order_relaxed);
         c.active->body_bytes.store(c.body_bytes, std::memory_order_relaxed);
+        if (boundary.owns_lock()) boundary.unlock();
         wire_bytes.fetch_add(len, std::memory_order_relaxed);
         enqueue_write(std::move(slab), write_off, static_cast<uint32_t>(len));
         return true;
@@ -1899,7 +1917,7 @@ struct FastHttpSession::Impl {
             return 0;
         };
 
-        auto finish_conn = [&](std::unique_ptr<Conn>& c, bool ok, bool net_err) {
+        auto finish_conn = [&](std::unique_ptr<Conn>& c, bool ok, bool net_err, bool reschedule = false) {
             if (c->partial_slab) return_slab(std::move(c->partial_slab));
             const bool can_reuse = ok && c->keep_alive && !c->forbid_reuse &&
                                    !c->active->tail_cut.load(std::memory_order_relaxed) &&
@@ -1916,7 +1934,8 @@ struct FastHttpSession::Impl {
             }
             const uint64_t eff_end = c->active ? c->active->end.load(std::memory_order_acquire) : c->assigned.end;
             release_active(c->active, c->lease_id, ok, net_err, c->reused_conn, c->body_bytes,
-                           c->assigned.begin, c->cursor, eff_end, c->started_at, c->first_byte_at, c->forbid_reuse);
+                           c->assigned.begin, c->cursor, eff_end, c->started_at, c->first_byte_at,
+                           c->forbid_reuse, reschedule);
         };
 
         auto handle_conn_io = [&](std::unique_ptr<Conn>& c, bool readable, bool writable, bool err_ev) -> bool {
@@ -2056,12 +2075,33 @@ struct FastHttpSession::Impl {
                         active_connections.fetch_sub(1, std::memory_order_relaxed);
                     }
                 }
-                for (auto& c : conns) {
-                    (void)flush_carry(*c);
+                for (size_t index = 0; index < conns.size();) {
+                    auto& c = conns[index];
+                    const bool probing = c->state != Conn::State::BODY && !c->body_bytes;
+                    if (!probing) {
+                        std::lock_guard lk(mu);
+                        if (whole_file || !range_supported || (etag.empty() && cfg.expected_sha256.empty())) {
+                            c->forbid_reuse = true;
+                            ++index;
+                            continue;
+                        }
+                    }
+                    if (!flush_carry(*c)) break;
                     c->forbid_reuse = true;
-                    finish_conn(c, false, true);
+                    {
+                        std::lock_guard lk(mu);
+                        fresh_connect_offsets.insert(c->cursor);
+                        auto retry = range_retries.find(c->assigned.begin);
+                        if (retry != range_retries.end() && c->cursor != c->assigned.begin) {
+                            const auto previous = retry->second;
+                            range_retries.erase(retry);
+                            if (c->cursor < c->active->end.load(std::memory_order_relaxed))
+                                range_retries.emplace(c->cursor, previous);
+                        }
+                    }
+                    finish_conn(c, false, false);
+                    erase_conn_at(index);
                 }
-                conns.clear();
             }
 
             const uint64_t epoch_before_spawn = work_epoch.load(std::memory_order_acquire);
@@ -2078,8 +2118,15 @@ struct FastHttpSession::Impl {
                 const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - c->last_io_at).count();
                 const uint32_t limit_ms = (c->state == Conn::State::CONNECTING) ? cfg.connect_ms : cfg.read_ms;
                 bool peer_stalled = false;
-                if (c->state == Conn::State::BODY && range_supported && cfg.retry_count > 0 && !is_speed_limited() &&
-                    elapsed_ms >= 2000 && c->first_byte_at != Clock::time_point{}) {
+                bool slow_recycle = false;
+                if (elapsed_ms >= 2500 && c->first_byte_at == Clock::time_point{} &&
+                    (c->state == Conn::State::HEADERS || c->state == Conn::State::BODY) &&
+                    range_supported && cfg.retry_count > 0 && !is_speed_limited()) {
+                    std::lock_guard lk(mu);
+                    peer_stalled = !range_retries.contains(c->assigned.begin) &&
+                        source_speed.stalled_start(c->last_io_at, now);
+                } else if (c->state == Conn::State::BODY && range_supported && cfg.retry_count > 0 && !is_speed_limited() &&
+                           elapsed_ms >= 2000 && c->first_byte_at != Clock::time_point{}) {
                     std::lock_guard lk(mu);
                     const bool slow_paced = source_speed.bytes_per_second > 0.0 && source_speed.bytes_per_second < 64.0 * 1024.0;
                     const int64_t peer_lim = slow_paced ? 5000 : 2000;
@@ -2109,11 +2156,42 @@ struct FastHttpSession::Impl {
                         }
                         if (all_idle) peer_stalled = true;
                     }
+                } else if (c->state == Conn::State::BODY && range_supported && !is_speed_limited() &&
+                           c->first_byte_at != Clock::time_point{} && c->body_bytes >= 98304 &&
+                           !c->active->tail_cut.load(std::memory_order_relaxed)) {
+                    const double age = std::chrono::duration<double>(now - c->first_byte_at).count();
+                    if (age >= 1.25 && c->bps > 0.0) {
+                        std::lock_guard lk(mu);
+                        const uint32_t recycle_budget = std::clamp<uint32_t>(
+                            std::min(cfg.connections, cfg.host_limit) / 4u, 1u, 8u);
+                        if (throughput_recycles < recycle_budget && !range_retries.contains(c->assigned.begin)) {
+                            double peer_speed = source_speed.fresh(now) ? source_speed.bytes_per_second : 0.0;
+                            for (const auto& other : active_records) {
+                                if (other.get() == c->active.get()) continue;
+                                const auto last = other->last_body_at.load(std::memory_order_relaxed);
+                                if (last == Clock::time_point{} || now - last >= std::chrono::seconds(1)) continue;
+                                if (other->body_bytes.load(std::memory_order_relaxed) < 65536) continue;
+                                peer_speed = std::max(peer_speed, other->bps.load(std::memory_order_relaxed));
+                            }
+                            const auto range_end = c->active->end.load(std::memory_order_relaxed);
+                            if (peer_speed >= c->bps * 2.75 && c->cursor < range_end) {
+                                const double remaining = static_cast<double>(range_end - c->cursor);
+                                const double eta = remaining / c->bps;
+                                const double startup = source_speed.fresh(now)
+                                    ? std::clamp(source_speed.startup_seconds, 0.01, 0.5) : 0.2;
+                                const double recycled_eta = startup + remaining / peer_speed;
+                                if (eta >= 1.5 && eta - recycled_eta >= std::max(0.35, startup)) {
+                                    ++throughput_recycles;
+                                    slow_recycle = true;
+                                }
+                            }
+                        }
+                    }
                 }
-                if (elapsed_ms >= static_cast<int64_t>(limit_ms) || peer_stalled) {
+                if (elapsed_ms >= static_cast<int64_t>(limit_ms) || peer_stalled || slow_recycle) {
                     (void)flush_carry(*c);
                     c->forbid_reuse = true;
-                    finish_conn(c, false, true);
+                    finish_conn(c, false, !slow_recycle, slow_recycle);
                     erase_conn_at(i);
                     continue;
                 }

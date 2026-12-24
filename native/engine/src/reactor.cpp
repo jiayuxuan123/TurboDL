@@ -34,7 +34,7 @@
 #endif
 
 #ifndef TD_ENGINE_VERSION
-#define TD_ENGINE_VERSION "0.8.2-beta.1"
+#define TD_ENGINE_VERSION "0.8.2-beta.2"
 #endif
 namespace {
 using Clock=std::chrono::steady_clock;
@@ -180,14 +180,14 @@ struct Task {
     std::atomic<uint64_t> task_speed_limit{0};
     double task_tokens=0;
     Clock::time_point task_token_time=Clock::now();
-    bool consume_task_speed(uint64_t bytes){
+    bool reserve_speed(uint64_t bytes){
         const auto limit=task_speed_limit.load(std::memory_order_relaxed);
-        if(!limit)return true;
+        if(!limit)return td::process_resources().receive(bytes);
         const auto now=Clock::now();
         const double capacity=std::max(16384.0,static_cast<double>(limit)/10.0);
         task_tokens=std::min(capacity,task_tokens+std::chrono::duration<double>(now-task_token_time).count()*static_cast<double>(limit));
         task_token_time=now;
-        if(task_tokens<static_cast<double>(bytes))return false;
+        if(task_tokens<static_cast<double>(bytes) || !td::process_resources().receive(bytes))return false;
         task_tokens-=static_cast<double>(bytes);
         return true;
     }
@@ -269,6 +269,7 @@ struct Request {
     uint8_t tail_splits=0;
     bool open_ended=false;
     Clock::time_point started_at=Clock::now(),first_byte_at{},sample_at{},last_body_at{},last_tail_split_at{},block_started_at{},paused_at{};
+    Clock::time_point headers_at{},resume_at{};
     Clock::duration paused_total{};
     uint64_t sampled_bytes=0,last_clock_bytes=0;
     double bytes_per_second=0;
@@ -438,6 +439,7 @@ struct td_engine {
     }
     static bool can_resume_write(const Request& r){
         if(!r.paused || !r.easy || !block_available(r))return false;
+        if(r.resume_at!=Clock::time_point{} && Clock::now()<r.resume_at)return false;
         if(r.engine && r.engine->backpressure_blocks_resume())return false;
         return r.paused_bytes<=r.block_capacity-r.block_used || !r.writes[1-r.block_index].valid();
     }
@@ -712,6 +714,7 @@ struct td_engine {
                 return n;
             }
             r.headers_ready=true;
+            r.headers_at=Clock::now();
             {std::lock_guard l(t.mutex);t.view.http_status=static_cast<uint32_t>(r.status);}
             if(r.status>=300 && r.status<400){r.redirect=true;return n;}
             if(r.status==416 && trim(r.content_range)=="bytes */0"){
@@ -791,11 +794,11 @@ struct td_engine {
             if(!block_available(r) || (accepted>r.block_capacity-r.block_used && r.writes[1-r.block_index].valid())){
                 r.engine->collect_write(r,false,false);
             }
-            if(!block_available(r) ||
-               (accepted>r.block_capacity-r.block_used && r.writes[1-r.block_index].valid()) ||
-               r.engine->disk.pending_write_bytes()>=r.engine->write_backpressure_ceiling() ||
-               !td::process_resources().receive(n) ||
-               !t.consume_task_speed(n)){
+            const bool disk_blocked=!block_available(r) ||
+                (accepted>r.block_capacity-r.block_used && r.writes[1-r.block_index].valid()) ||
+                r.engine->disk.pending_write_bytes()>=r.engine->write_backpressure_ceiling();
+            if(disk_blocked || !t.reserve_speed(n)){
+                if(!disk_blocked)r.resume_at=Clock::now()+std::chrono::milliseconds(2);
                 if(!r.paused)r.paused_at=Clock::now();
                 r.paused=true;r.paused_bytes=accepted;return CURL_WRITEFUNC_PAUSE;
             }
@@ -1135,7 +1138,7 @@ struct td_engine {
         const auto now=Clock::now();
         if(now<t.next_stall_check)return;
         t.next_stall_check=now+std::chrono::milliseconds(125);
-        if(td::process_resources().speed_limited())return;
+        if(td::process_resources().speed_limited() || t.task_speed_limit.load(std::memory_order_relaxed))return;
         auto eligible=[](const Request& req){
             return req.easy && !req.network_done && !req.paused && req.http && req.headers_ready &&
                    !req.error && req.status==206 && req.first_byte_at!=Clock::time_point{} &&
@@ -1154,6 +1157,19 @@ struct td_engine {
         PeerSpeeds samples;
         for(const auto& request:t.requests){
             auto& slow=*request;
+            if(!backpressured && slow.easy && slow.http && !slow.network_done && !slow.error &&
+               slow.first_byte_at==Clock::time_point{} && !t.range_retries.contains(slow.assigned.begin) &&
+               (slow.status==0 || (slow.status==206 && slow.headers_ready))){
+                const auto since=slow.headers_ready?slow.headers_at:slow.started_at;
+                const auto sample=t.speeds.find(slow.source_identity);
+                if(sample!=t.speeds.end() && sample->second.stalled_start(since,now)){
+                    slow.forbid_reuse=true;
+                    slow.network_result=CURLE_OPERATION_TIMEDOUT;
+                    detach(slow);
+                    any_reclaimed=true;
+                    continue;
+                }
+            }
             if(!eligible(slow))continue;
             ++active_eligible;
             const auto idle=now-slow.last_body_at;
@@ -1230,6 +1246,7 @@ struct td_engine {
         }
     }
     bool assist_tail(Task& t,PeerSpeeds& samples){
+        if(t.task_speed_limit.load(std::memory_order_relaxed) || td::process_resources().speed_limited())return false;
         if(t.sources.size()!=1 && t.expected.empty())return false;
         if(disk.pending_write_bytes()*4>=write_backpressure_ceiling()*3)return false;
         for(const auto& req:t.requests)if(req->paused)return false;
@@ -1566,6 +1583,7 @@ struct td_engine {
             }
             request.paused=false;
             request.paused_at={};
+            request.resume_at={};
             request.last_body_at=now;
             curl_easy_pause(request.easy,CURLPAUSE_CONT);
         }
@@ -1710,7 +1728,9 @@ struct td_engine {
         const auto total=t.total>=0?static_cast<uint64_t>(t.total):max_offset;
         auto request_window=total;
         if(!t.whole_file && !t.sources.empty() && t.sources.front().is_http){
-            if(t.total<0){
+            if((t.expected_length>=0 || t.source_length>=0) && t.total>0 && t.speeds.empty()){
+                request_window=td::discovery_span_for_size(total,t.connections,t.window,max_offset);
+            }else if(t.total<0){
                 request_window=td::discovery_span(t.connections,t.window,max_offset);
             }else if(t.total>0 && ceiling>1){
                 if(!t.dynamic_split){
@@ -1858,6 +1878,8 @@ struct td_engine {
                     else if(!t->requests.empty())timeout=std::min(timeout,250L);
                     for(const auto& request:t->requests){
                         if(can_resume_write(*request))timeout=0;
+                        else if(request->paused && request->resume_at>now)
+                            timeout=std::min(timeout,static_cast<long>(std::chrono::ceil<std::chrono::milliseconds>(request->resume_at-now).count()));
                         if(request->network_done && !pending_writes(*request) && !request->block_used)timeout=0;
                     }
                 }

@@ -50,6 +50,12 @@ struct SourceEstimate {
         return bytes_per_second>0 && now-last_completed_at<=std::chrono::seconds(20);
     }
 
+    bool stalled_start(Clock::time_point since,Clock::time_point now) const {
+        if(!fresh(now) || last_completed_at<=since)return false;
+        const double grace=std::clamp(4.0*startup_seconds,2.5,10.0);
+        return now-since>=std::chrono::duration<double>(grace);
+    }
+
     void observe(double rate, double startup, Clock::time_point now, uint64_t bytes=0) {
         if(now-last_completed_at>std::chrono::seconds(20)) *this={};
         last_completed_at=now;
@@ -77,6 +83,21 @@ struct SourceEstimate {
 inline uint64_t discovery_span(uint32_t connections,uint64_t window,uint64_t unlimited){
     if(connections==1)return unlimited;
     return std::min<uint64_t>(window,connections>=8?64ULL*1024:256ULL*1024);
+}
+
+// Known-size files still need peer discovery before the first response is
+// validated, otherwise one connection can own the whole file. Keep discovery
+// useful for small files too by assigning at least 2 MiB per initial peer and
+// avoiding a burst of empty sub-megabyte connections on local/fast links.
+inline uint64_t discovery_span_for_size(uint64_t total,uint32_t connections,uint64_t window,uint64_t unlimited){
+    if(connections<=1||total==0)return unlimited;
+    constexpr uint64_t min_chunk=2ULL*1024ULL*1024ULL;
+    const uint32_t useful=static_cast<uint32_t>(std::min<uint64_t>(
+        connections,std::max<uint64_t>(1,(total+min_chunk-1)/min_chunk)));
+    if(useful<=1)return unlimited;
+    uint64_t share=(total+useful-1)/useful;
+    share=(share+65535ULL)&~65535ULL;
+    return std::min({unlimited,total,std::min<uint64_t>(window,std::max<uint64_t>(share,64ULL*1024ULL))});
 }
 
 inline uint64_t next_span(uint64_t total,uint64_t occupied,uint32_t ceiling,uint32_t active,

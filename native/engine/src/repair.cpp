@@ -259,7 +259,7 @@ CURLcode perform_range_get(RepairHttpCtx& ctx, const std::string& range_spec) {
             hdrs = curl_slist_append(hdrs, (k + ": " + v).c_str());
         }
 #ifndef TD_ENGINE_VERSION
-#define TD_ENGINE_VERSION "0.8.2-beta.1"
+#define TD_ENGINE_VERSION "0.8.2-beta.2"
 #endif
         if (!has_ua) hdrs = curl_slist_append(hdrs, "User-Agent: TurboDL/" TD_ENGINE_VERSION);
 
