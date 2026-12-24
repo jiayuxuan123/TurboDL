@@ -12,7 +12,7 @@ JVM, Kotlin, and Android developers who need a reusable HTTP download engine, pl
 
 ## Product Purpose
 
-TurboDL provides a pure Kotlin/JVM download core with range-based concurrency, resumable state, host-controlled lifecycle policies, a CLI, and optional protocol/plugin modules. The website must help a developer decide whether to embed it, download the right artifact, understand the SDK and CLI entry points, and verify claims against source and tests.
+TurboDL provides a pure Kotlin/JVM download core (`turbodl-core`) with range-based concurrency, resumable state, host-controlled lifecycle policies, a CLI, optional protocol/plugin modules, and a shared C++20 native core (`native/engine` + `turbodl-native` + Zig launchers). The website must help a developer decide whether to embed the JVM SDK or native core, download the right artifact, understand the CLI entry points, and verify claims against source and tests.
 
 ## Positioning
 
@@ -24,13 +24,13 @@ A consumer adds the core Maven coordinates to a JVM or Android project, configur
 
 ## Capabilities and Constraints
 
-- Current release facts must come from `website/data/releases.json`; `v0.4.1.0` is the latest verified release in the repository data.
+- Current release facts must come from `website/data/releases.json` (auto-refreshed from GitHub Releases; do not hardcode stale version strings).
 - Public Kotlin API version is `1.0.0`.
-- Current modules are `turbodl-core`, runtime, bootstrap, HLS, JavaScript loader, parser, and CLI. Only the core is mandatory. The three official capability plugins are HLS, JavaScript loader, and platform parser; runtime and bootstrap are infrastructure modules.
+- Current modules include `turbodl-core` (mandatory for JVM), `turbodl-native`, `native/engine` + `native/launcher` (shared C++20 core & Zig launchers), `turbo-plugin-runtime`, `turbo-plugin-bootstrap`, `turbo-plugin-hls`, `turbo-plugin-js`, `turbo-plugin-parser`, and `turbodl-cli`. The three official capability plugins are HLS, JavaScript loader, and platform parser; runtime and bootstrap are infrastructure modules.
 - The current homepage claims and defaults must be checked against `TurboConfig.kt`; documentation that describes an obsolete nine-field surface is not authoritative.
-- `TurboConfig.kt` currently exposes 44 public fields: 42 active fields and 2 deprecated compatibility fields. The website reads that surface at build time.
+- `TurboConfig.kt` public defaults (including `stallTimeoutMs = 30_000`) and deprecated fields are read from source at build time.
 - `overlapMerge` is deprecated and must not be presented as a working runtime control.
-- The website has English and Simplified Chinese routes. Other language links currently point to GitHub README translations and must not be presented as equivalent site locales.
+- The website has English and Simplified Chinese routes at `https://turbodl.yunl.us.ci/`. Other language links currently point to GitHub README translations and must not be presented as equivalent site locales.
 - Website build is an existing Python standard-library static generator writing to `docs/`; release links and routes are generated from repository data.
 
 ## Brand Commitments
@@ -43,7 +43,7 @@ The committed web direction is “Packet Transit Control Board”: a light engin
 
 - Release metadata and assets: `website/data/releases.json`.
 - Product defaults and API truth: `turbodl-core/src/main/kotlin/dev/turbodl/core/TurboConfig.kt`, `TurboClient.kt`, `ApiVersion.kt`.
-- Current test evidence on 2026-11-04: Gradle XML reports contain core 254 and CLI 12 tests, all with 0 skipped, 0 failures, 0 errors. Counts are refreshed from the reports at build time rather than invented in marketing copy.
+- Test counts and benchmark evidence are refreshed from CI / local test runs at build time rather than frozen in static copy.
 - Module and plugin truth: `website/content.py`, project README and module directories.
 - Brand marks: `website/assets/logo-mark.svg`, `website/assets/favicon.svg`, `website/assets/og.png`.
 - Download edge mapping and GitHub fallbacks: `website/content.py`.
