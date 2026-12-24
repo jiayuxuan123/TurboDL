@@ -50,9 +50,12 @@ struct SourceEstimate {
         return bytes_per_second>0 && now-last_completed_at<=std::chrono::seconds(20);
     }
 
-    bool stalled_start(Clock::time_point since,Clock::time_point now) const {
+    bool stalled_start(Clock::time_point since,Clock::time_point now,uint32_t fanout=1) const {
         if(!fresh(now) || last_completed_at<=since)return false;
-        const double grace=std::clamp(4.0*startup_seconds,2.5,10.0);
+        // Large fan-outs legitimately queue more TTFB work at the origin/CDN.
+        // Give those peers extra grace instead of recycling a healthy wave.
+        const double grace=std::min(10.0,
+            std::clamp(4.0*startup_seconds,2.5,10.0)+std::clamp(fanout/128.0,0.0,4.0));
         return now-since>=std::chrono::duration<double>(grace);
     }
 

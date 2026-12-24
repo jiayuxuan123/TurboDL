@@ -34,7 +34,7 @@
 #endif
 
 #ifndef TD_ENGINE_VERSION
-#define TD_ENGINE_VERSION "0.8.2-beta.2"
+#define TD_ENGINE_VERSION "0.8.2-beta.3"
 #endif
 namespace {
 using Clock=std::chrono::steady_clock;
@@ -1154,6 +1154,15 @@ struct td_engine {
         for(const auto& request:t.requests)if(request->paused){any_paused=true;break;}
         const bool backpressured=any_paused || disk.pending_write_bytes()*4>=write_backpressure_ceiling()*3;
         const uint32_t max_task_throttled=std::max<uint32_t>(16u,t.connections*2u);
+        size_t waiting_start=0;
+        for(const auto& request:t.requests){
+            const auto& r=*request;
+            if(r.easy && !r.network_done && !r.error && r.first_byte_at==Clock::time_point{} &&
+               (r.status==0 || (r.status==206 && r.headers_ready)))++waiting_start;
+        }
+        // Reclaim an isolated straggler, not a cohort still in the same
+        // high-concurrency connection/TLS/header queue.
+        const bool isolated_start=waiting_start<=std::max<size_t>(2,t.requests.size()/64);
         PeerSpeeds samples;
         for(const auto& request:t.requests){
             auto& slow=*request;
@@ -1162,7 +1171,8 @@ struct td_engine {
                (slow.status==0 || (slow.status==206 && slow.headers_ready))){
                 const auto since=slow.headers_ready?slow.headers_at:slow.started_at;
                 const auto sample=t.speeds.find(slow.source_identity);
-                if(sample!=t.speeds.end() && sample->second.stalled_start(since,now)){
+                if(isolated_start && sample!=t.speeds.end() &&
+                   sample->second.stalled_start(since,now,std::min(t.connections,t.host_limit))){
                     slow.forbid_reuse=true;
                     slow.network_result=CURLE_OPERATION_TIMEDOUT;
                     detach(slow);
@@ -1204,7 +1214,12 @@ struct td_engine {
             // Per-connection throttled straggler replacement: catch severe single-socket
             // crawls (including 1-3 remaining tail sockets) without thrashing healthy or
             // write-backpressured links.
-            if(!backpressured && t.tail_assist && t.sources.size()==1 && slow.body_bytes>=4096){
+            // At very high fan-out, CDN/TLS fairness produces temporarily
+            // slower but healthy peers. Reconnecting them burns handshakes
+            // and retry budget. Let tail assistance take over once fast peers
+            // actually free their slots.
+            const bool high_fanout=std::min(t.connections,t.host_limit)>=128;
+            if(!backpressured && !high_fanout && t.tail_assist && t.sources.size()==1 && slow.body_bytes>=4096){
                 const auto active_elapsed=now>slow.first_byte_at+slow.paused_total?(now-slow.first_byte_at-slow.paused_total):Clock::duration::zero();
                 const double age=std::chrono::duration<double>(active_elapsed).count();
                 if(age>=1.0){

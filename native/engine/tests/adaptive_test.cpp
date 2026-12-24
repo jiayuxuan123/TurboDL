@@ -23,6 +23,11 @@ int main(){
     CHECK(path.bytes_per_second==110000);
     path.observe(4000000,.03,now+30s);
     CHECK(path.bytes_per_second==4000000 && path.startup_seconds==.03);
+    td::SourceEstimate start_grace;
+    start_grace.observe(1024*1024,.05,now);
+    CHECK(start_grace.stalled_start(now-3s,now,4));
+    CHECK(!start_grace.stalled_start(now-3s,now,512));
+    CHECK(start_grace.stalled_start(now-7s,now,512));
     CHECK(td::discovery_span(1,mib,total)==total);
     CHECK(td::discovery_span(8,mib,total)==64*1024);
     CHECK(td::discovery_span(512,8192,total)==8192);

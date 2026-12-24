@@ -2123,8 +2123,14 @@ struct FastHttpSession::Impl {
                     (c->state == Conn::State::HEADERS || c->state == Conn::State::BODY) &&
                     range_supported && cfg.retry_count > 0 && !is_speed_limited()) {
                     std::lock_guard lk(mu);
-                    peer_stalled = !range_retries.contains(c->assigned.begin) &&
-                        source_speed.stalled_start(c->last_io_at, now);
+                    size_t waiting_start = 0;
+                    for (const auto& active : active_records) {
+                        if (active->first_byte_at.load(std::memory_order_relaxed) == Clock::time_point{}) ++waiting_start;
+                    }
+                    const bool isolated_start = waiting_start <= std::max<size_t>(2, active_records.size() / 64);
+                    peer_stalled = isolated_start && !range_retries.contains(c->assigned.begin) &&
+                        source_speed.stalled_start(c->last_io_at, now,
+                                                   std::min(cfg.connections, cfg.host_limit));
                 } else if (c->state == Conn::State::BODY && range_supported && cfg.retry_count > 0 && !is_speed_limited() &&
                            elapsed_ms >= 2000 && c->first_byte_at != Clock::time_point{}) {
                     std::lock_guard lk(mu);
