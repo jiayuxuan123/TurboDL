@@ -138,6 +138,22 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if start>=len(payload):
             self.send_response(416);self.send_header('Content-Length','0');self.end_headers();return
         body=payload[start:end+1]
+        if self.path.startswith('/range-fault/') and start:
+            mode = self.path.split('/')[-1]
+            with self.lock:
+                attempts = self.server.range_attempts
+                attempts[start] = attempts.get(start, 0) + 1
+                affected = list(attempts).index(start) < 4
+                first = attempts[start] == 1
+            if affected and (first or mode.startswith('always')):
+                if mode == 'hang':
+                    self.server.release_peer.wait(10)
+                    self.close_connection = True
+                    return
+                self.send_response(int(mode[-3:]))
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
         waiting = self.path in ('/peer-before-headers','/peer-before-body') and start==262144
         if waiting:
             with self.lock:

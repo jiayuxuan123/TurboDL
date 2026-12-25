@@ -360,6 +360,9 @@ struct FastHttpSession::Impl {
     std::set<uint64_t> fresh_connect_offsets;
     std::vector<std::shared_ptr<ActiveRecord>> active_records;
     uint32_t throughput_recycles = 0;
+    uint32_t rejected_ranges = 0;
+    Clock::time_point next_silent_batch{};
+    unsigned silent_probes = 0;
     uint64_t next_active_id = 1;
 
     std::string etag;
@@ -1325,7 +1328,27 @@ struct FastHttpSession::Impl {
             }
             return 1;
         }
-        if (c.status == 401 || c.status == 403 || c.status == 416) return 1;
+        if (c.status == 403 || c.status == 404) {
+            bool retry = false;
+            {
+                std::lock_guard lk(mu);
+                if (!identity_checked || !range_supported || whole_file || !c.assigned.begin) return 1;
+                if (cfg.retry_count && !range_retries.contains(c.assigned.begin) &&
+                    rejected_ranges < std::clamp(cfg.connections / 8u, 1u, 64u) &&
+                    lower_copy(all).find("\r\nretry-after:") == std::string::npos) {
+                    ++rejected_ranges;
+                    range_retries[c.assigned.begin] = {1, c.assigned.end, Clock::now() + std::chrono::milliseconds(200)};
+                    retry = true;
+                }
+            }
+            if (!retry) {
+                const bool auth = c.status == 403;
+                set_terminal(FastHttpOutcome::FAILED, auth ? TD_ERROR_AUTH : TD_ERROR_HTTP,
+                             auth ? "Source authentication or authorization failed" : "Source returned an HTTP error");
+            }
+            return 2;
+        }
+        if (c.status == 401 || c.status == 416) return 1;
         if (c.status < 200 || c.status >= 300) return 1;
 
         c.keep_alive = status_line.starts_with("HTTP/1.1");
@@ -2110,6 +2133,7 @@ struct FastHttpSession::Impl {
             if (should_stop()) break;
 
             const auto now = Clock::now();
+            bool sampled_waiters = false, recover_waiters = false;
             const int64_t all_stalled_ms = cfg.read_ms >= 6000
                 ? static_cast<int64_t>(std::clamp<uint32_t>(cfg.read_ms / 2, 4000u, 10000u))
                 : 0;
@@ -2123,14 +2147,24 @@ struct FastHttpSession::Impl {
                     (c->state == Conn::State::HEADERS || c->state == Conn::State::BODY) &&
                     range_supported && cfg.retry_count > 0 && !is_speed_limited()) {
                     std::lock_guard lk(mu);
-                    size_t waiting_start = 0;
-                    for (const auto& active : active_records) {
-                        if (active->first_byte_at.load(std::memory_order_relaxed) == Clock::time_point{}) ++waiting_start;
+                    if (now >= next_silent_batch) {
+                        next_silent_batch = now + std::chrono::milliseconds(125);
+                        silent_probes = 4;
                     }
-                    const bool isolated_start = waiting_start <= std::max<size_t>(2, active_records.size() / 64);
-                    peer_stalled = isolated_start && !range_retries.contains(c->assigned.begin) &&
+                    if (!sampled_waiters) {
+                        sampled_waiters = true;
+                        size_t waiting = 0;
+                        for (const auto& active : active_records) {
+                            if (active->first_byte_at.load(std::memory_order_relaxed) == Clock::time_point{}) ++waiting;
+                        }
+                        recover_waiters = waiting <= std::max<size_t>(2, active_records.size() / 64) ||
+                            (total > 0 && coverage.bytes() >= static_cast<uint64_t>(total - total / 4)
+                             && waiting == active_records.size());
+                    }
+                    peer_stalled = silent_probes && recover_waiters && !range_retries.contains(c->assigned.begin) &&
                         source_speed.stalled_start(c->last_io_at, now,
                                                    std::min(cfg.connections, cfg.host_limit));
+                    if (peer_stalled) --silent_probes;
                 } else if (c->state == Conn::State::BODY && range_supported && cfg.retry_count > 0 && !is_speed_limited() &&
                            elapsed_ms >= 2000 && c->first_byte_at != Clock::time_point{}) {
                     std::lock_guard lk(mu);
@@ -2162,7 +2196,7 @@ struct FastHttpSession::Impl {
                         }
                         if (all_idle) peer_stalled = true;
                     }
-                } else if (c->state == Conn::State::BODY && range_supported && !is_speed_limited() &&
+                } else if (cfg.tail_assist && c->state == Conn::State::BODY && range_supported && !is_speed_limited() &&
                            c->first_byte_at != Clock::time_point{} && c->body_bytes >= 98304 &&
                            !c->active->tail_cut.load(std::memory_order_relaxed)) {
                     const double age = std::chrono::duration<double>(now - c->first_byte_at).count();
@@ -2170,7 +2204,7 @@ struct FastHttpSession::Impl {
                         std::lock_guard lk(mu);
                         const uint32_t recycle_budget = std::clamp<uint32_t>(
                             std::min(cfg.connections, cfg.host_limit) / 4u, 1u, 8u);
-                        if (throughput_recycles < recycle_budget && !range_retries.contains(c->assigned.begin)) {
+                        if (throughput_recycles < recycle_budget && active_records.size() <= 64 && !range_retries.contains(c->assigned.begin)) {
                             double peer_speed = source_speed.fresh(now) ? source_speed.bytes_per_second : 0.0;
                             for (const auto& other : active_records) {
                                 if (other.get() == c->active.get()) continue;

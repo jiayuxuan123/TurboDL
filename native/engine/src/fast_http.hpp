@@ -56,7 +56,7 @@ struct FastHttpConfig {
     bool slow_start = false;
     bool dynamic_split = true;
     bool tail_assist = true;
-    std::string version_string = "0.8.2-beta.3";
+    std::string version_string = "0.8.2";
 
     FILE* file = nullptr;
     Journal* journal = nullptr;

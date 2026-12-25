@@ -53,6 +53,34 @@ class CliTests(EngineCase):
                 self.assertTrue(self.server.header_peer_released)
                 self.assertEqual(DATA,output.read_bytes())
 
+    def test_partial_range_failures_do_not_restart_healthy_peers(self):
+        self.server.socket.listen(128)
+        for compat in (False, True):
+            for mode in ('403', '404', 'hang', 'always403', 'always404'):
+                with self.subTest(compat=compat, mode=mode):
+                    self.server.range_attempts = {}
+                    self.server.release_peer = threading.Event()
+                    out = self.path / f'{mode}-{compat}.bin'
+                    try:
+                        run = subprocess.run([
+                            self.executable(), self.url + '/range-fault/' + mode, '-o', str(out),
+                            '--connections', '32', '--deadline', '7', '--read-timeout-ms', '15000',
+                            '--retry', '2', '--allow-loopback-fixture', '--json',
+                            *(['--username', 'fixture'] if compat else []),
+                        ], capture_output=True, timeout=12)
+                        final = json.loads(run.stdout.splitlines()[-1])
+                        if mode.startswith('always'):
+                            self.assertEqual(7, final['state'])
+                            self.assertEqual(12 if mode.endswith('403') else 2, final['error_code'])
+                            self.assertEqual(int(mode[-3:]), final['http_status'])
+                        else:
+                            self.assertEqual(0, run.returncode, final)
+                            self.assertEqual(DATA, out.read_bytes())
+                            self.assertEqual(4, sum(n > 1 for n in self.server.range_attempts.values()))
+                        self.assertLessEqual(max(self.server.range_attempts.values()), 2)
+                    finally:
+                        self.server.release_peer.set()
+
     def test_empty_peer_recovers_after_other_ranges_complete(self):
         for endpoint in ('peer-before-headers','peer-before-body'):
             for transport_args in ([], ['--username','fixture']):

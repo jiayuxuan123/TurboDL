@@ -34,7 +34,7 @@
 #endif
 
 #ifndef TD_ENGINE_VERSION
-#define TD_ENGINE_VERSION "0.8.2-beta.3"
+#define TD_ENGINE_VERSION "0.8.2"
 #endif
 namespace {
 using Clock=std::chrono::steady_clock;
@@ -197,9 +197,15 @@ struct Task {
     td::AdaptiveSlots adaptive;
     std::optional<td::ed2k::Ed2kFileLink> ed2k;
     Clock::time_point last_progress_emit{};
+    uint32_t tls_slots=32;
+    uint64_t tls_completed=0;
+    Clock::time_point next_tail_scan{};
+    Clock::time_point grow_tls_at{};
+    uint32_t rejected_ranges=0;
     std::map<uint64_t,uint32_t> throttled_reclaims;
     uint32_t total_throttled_reclaims=0;
     std::set<uint64_t> fresh_connect_offsets;
+    std::set<uint64_t> stale_reuse_retried;
     td::MediaOptions media_options;
     std::unique_ptr<td::MediaJob> media_job;
     td_media_details media_details{};
@@ -609,6 +615,12 @@ struct td_engine {
         t.next_adaptive_check={};
         t.preallocated=false;
         t.speeds.clear();
+        t.tls_slots=32;
+        t.tls_completed=t.metrics.finished_requests;
+        t.grow_tls_at={};
+        t.next_tail_scan={};
+        t.rejected_ranges=0;
+        t.stale_reuse_retried.clear();
         t.stream_hash.reset();
         t.stream_hash_valid=false;
         t.stream_hash_offset=0;
@@ -737,7 +749,10 @@ struct td_engine {
                 }
                 return n;
             }
-            if(r.status<200 || r.status>=300)return n;
+            if(r.status<200 || r.status>=300){
+                if(r.status==403 || r.status==404)r.forbid_reuse=true;
+                return n;
+            }
             if(r.status==206){
                 unsigned long long start=0,end=0,total=0;int consumed=0;
                 if(std::sscanf(r.content_range.c_str(),"bytes %llu-%llu/%llu%n",&start,&end,&total,&consumed)!=3 || consumed!=static_cast<int>(r.content_range.size()) || start!=t.source_offset+r.assigned.begin || end<start || end>=total || end>=t.source_offset+r.assigned.end || total>max_offset || (t.source_length>=0 && total<t.source_offset+static_cast<uint64_t>(t.source_length))){r.error=TD_ERROR_RANGE;r.message="Invalid Content-Range";}
@@ -990,6 +1005,18 @@ struct td_engine {
         }
         if(r.status>=400){
             if(alternative()){source.disabled=true;return;}
+            // A validated parallel response can be followed by a transient
+            // edge error. Retry only that hole, once, with unchanged headers.
+            // Never loop on an expired URL or suppress a permanent failure.
+            if((r.status==403 || r.status==404) && r.http && t.range_supported &&
+               t.identity_checked && !t.whole_file && r.assigned.begin>0 && !r.body_bytes &&
+               t.retry_count && !r.retry_ms && !t.range_retries.contains(r.assigned.begin) &&
+               t.rejected_ranges<std::clamp(t.connections/8u,1u,64u)){
+                ++t.rejected_ranges;
+                t.range_retries[r.assigned.begin]={1,r.assigned.end,Clock::now()+std::chrono::milliseconds(200)};
+                return;
+            }
+            {std::lock_guard lock(t.mutex);t.view.http_status=static_cast<uint32_t>(r.status);}
             if(r.status==401 || r.status==403)fail(t,TD_ERROR_AUTH,"Source authentication or authorization failed");
             else fail(t,TD_ERROR_HTTP,"Source returned an HTTP error");
             return;
@@ -998,6 +1025,15 @@ struct td_engine {
             if(result==CURLE_PEER_FAILED_VERIFICATION || result==CURLE_SSL_CACERT_BADFILE || result==CURLE_SSL_ISSUER_ERROR){fail(t,TD_ERROR_TRUST,"Server identity verification failed");return;}
             if(result==CURLE_LOGIN_DENIED){fail(t,TD_ERROR_AUTH,"Source authentication failed");return;}
             if(alternative()){if(++source.failures>t.retry_count)source.disabled=true;else td::process_resources().cooldown(r.budget_key,500);return;}
+            // RFC 9112 §9.8: a zero-byte EOF/reset on a reused HTTP/1.1 keep-alive
+            // socket is a normal idle-close race. Retry once on a fresh socket
+            // without spending the range's real network retry allowance.
+            if(r.reused_connection && r.body_bytes==0 &&
+               (result==CURLE_RECV_ERROR || result==CURLE_SEND_ERROR || result==CURLE_GOT_NOTHING) &&
+               t.stale_reuse_retried.insert(r.cursor).second){
+                t.fresh_connect_offsets.insert(r.cursor);
+                return;
+            }
             // Carry the budget forward when a short response advances this hole.
             uint32_t attempts=0;
             if(auto previous=t.range_retries.find(r.assigned.begin);previous!=t.range_retries.end()){
@@ -1117,6 +1153,12 @@ struct td_engine {
         t.adaptive_cached_ceiling=0;
         t.next_adaptive_check={};
         t.speeds.clear();
+        t.tls_slots=32;
+        t.tls_completed=t.metrics.finished_requests;
+        t.grow_tls_at={};
+        t.next_tail_scan={};
+        t.rejected_ranges=0;
+        t.stale_reuse_retried.clear();
         const bool resumable=t.range_supported && !t.whole_file && (!t.expected.empty() || !t.etag.empty());
         for(auto& ptr:t.requests){
             auto& r=*ptr;
@@ -1163,6 +1205,12 @@ struct td_engine {
         // Reclaim an isolated straggler, not a cohort still in the same
         // high-concurrency connection/TLS/header queue.
         const bool isolated_start=waiting_start<=std::max<size_t>(2,t.requests.size()/64);
+        // Once most bytes are committed and only silent ranges remain,
+        // recover a small batch per tick, even if more than two are stuck.
+        const bool silent_tail=t.sources.size()==1 && t.total>0 &&
+            t.coverage.bytes()>=static_cast<uint64_t>(t.total-t.total/4) &&
+            waiting_start==t.requests.size();
+        unsigned probes_left=4;
         PeerSpeeds samples;
         for(const auto& request:t.requests){
             auto& slow=*request;
@@ -1171,8 +1219,9 @@ struct td_engine {
                (slow.status==0 || (slow.status==206 && slow.headers_ready))){
                 const auto since=slow.headers_ready?slow.headers_at:slow.started_at;
                 const auto sample=t.speeds.find(slow.source_identity);
-                if(isolated_start && sample!=t.speeds.end() &&
+                if(probes_left && (isolated_start || silent_tail) && sample!=t.speeds.end() &&
                    sample->second.stalled_start(since,now,std::min(t.connections,t.host_limit))){
+                    --probes_left;
                     slow.forbid_reuse=true;
                     slow.network_result=CURLE_OPERATION_TIMEDOUT;
                     detach(slow);
@@ -1200,7 +1249,8 @@ struct td_engine {
                     }
                 }
             }
-            if(should_reclaim){
+            if(should_reclaim && !backpressured && probes_left && !t.range_retries.contains(slow.assigned.begin)){
+                --probes_left;
                 slow.forbid_reuse=true;
                 slow.network_result=CURLE_OPERATION_TIMEDOUT;
                 detach(slow);
@@ -1218,7 +1268,7 @@ struct td_engine {
             // slower but healthy peers. Reconnecting them burns handshakes
             // and retry budget. Let tail assistance take over once fast peers
             // actually free their slots.
-            const bool high_fanout=std::min(t.connections,t.host_limit)>=128;
+            const bool high_fanout=std::min(t.connections,t.host_limit)>=128 && t.requests.size()>8;
             if(!backpressured && !high_fanout && t.tail_assist && t.sources.size()==1 && slow.body_bytes>=4096){
                 const auto active_elapsed=now>slow.first_byte_at+slow.paused_total?(now-slow.first_byte_at-slow.paused_total):Clock::duration::zero();
                 const double age=std::chrono::duration<double>(active_elapsed).count();
@@ -1586,7 +1636,7 @@ struct td_engine {
             close_target(t);t.command=0;
             if(command==4)state(t,TD_FAILED,t.failure_code,t.failure_message);else state(t,command==TD_PAUSE?TD_PAUSED:TD_CANCELLED);
         }
-        else if(command==TD_RESUME){t.command=0;t.range_retries.clear();t.speeds.clear();t.checkpoint_failed=false;t.fast_http_fallback=false;t.retry_at={};{std::lock_guard l(t.mutex);if(t.source_replaced){t.url=std::move(t.replacement_url);t.headers=std::move(t.replacement_headers);t.representation_id=std::move(t.replacement_representation);t.sources={{t.url,t.representation_id,t.headers}};cache_source(t,t.sources.front());t.source_replaced=false;t.redirects=0;t.whole_file=false;}for(auto& source:t.sources){source.disabled=false;source.failures=0;source.rate_limit_attempts=0;source.rate_limit_ceiling=0;source.last_rate_limit_wave={};}++t.view.generation;}state(t,TD_QUEUED);}
+        else if(command==TD_RESUME){t.command=0;t.range_retries.clear();t.stale_reuse_retried.clear();t.speeds.clear();t.checkpoint_failed=false;t.fast_http_fallback=false;t.retry_at={};{std::lock_guard l(t.mutex);if(t.source_replaced){t.url=std::move(t.replacement_url);t.headers=std::move(t.replacement_headers);t.representation_id=std::move(t.replacement_representation);t.sources={{t.url,t.representation_id,t.headers}};cache_source(t,t.sources.front());t.source_replaced=false;t.redirects=0;t.whole_file=false;}for(auto& source:t.sources){source.disabled=false;source.failures=0;source.rate_limit_attempts=0;source.rate_limit_ceiling=0;source.last_rate_limit_wave={};}++t.view.generation;}state(t,TD_QUEUED);}
     }
     static void resume_write(Request& request){
         if(can_resume_write(request)){
@@ -1764,17 +1814,63 @@ struct td_engine {
                 }
             }
         }
+        // Cold HTTPS handshakes stall when dozens or hundreds launch on tick 0.
+        // Refill warm slots immediately and expand in waves: for small/medium
+        // payloads only grow when existing warm slots cannot drain quickly; for
+        // large payloads ramp smoothly to full ceiling within ~0.5s.
+        uint32_t admission=ceiling;
+        if(ceiling>=32 && t.sources.size()==1 && t.http_version<=1 &&
+           t.sources.front().cached_origin.starts_with("https://") &&
+           t.total>0 && t.dynamic_split && !t.auto_concurrency && !t.slow_start){
+            const bool small_ranges=static_cast<uint64_t>(t.total)<=uint64_t(ceiling)*512*1024;
+            if(t.grow_tls_at==Clock::time_point{}){
+                t.tls_slots=std::min(ceiling,ceiling>=64?32u:16u);
+                t.tls_completed=t.metrics.finished_requests;
+                t.grow_tls_at=now+std::chrono::milliseconds(small_ranges?150:120);
+            }
+            if(now>=t.grow_tls_at && t.tls_slots<ceiling){
+                const auto completed=t.metrics.finished_requests-t.tls_completed;
+                t.tls_completed=t.metrics.finished_requests;
+                if(small_ranges){
+                    if(completed<std::max<uint32_t>(1u,t.tls_slots/4)){
+                        const uint32_t step=t.tls_slots>=128?64u:32u;
+                        t.tls_slots=std::min(ceiling,t.tls_slots+step);
+                    }
+                    t.grow_tls_at=now+std::chrono::milliseconds(150);
+                }else{
+                    t.tls_slots=std::min(ceiling,t.tls_slots+std::max<uint32_t>(32u,t.tls_slots));
+                    t.grow_tls_at=now+std::chrono::milliseconds(120);
+                }
+            }
+            admission=std::min(ceiling,t.tls_slots);
+            if(small_ranges){
+                // Do not keep dividing the remainder by all the unstarted
+                // slots on every refill. Keep the original fair share.
+                const auto share=(static_cast<uint64_t>(t.total)+ceiling-1)/ceiling;
+                request_window=std::max(request_window,std::min(share,t.window));
+            }
+        }
         PeerSpeeds tail_samples;
-        while(active_net<ceiling && t.requests.size()<max_in_flight){
+        while(active_net<admission && t.requests.size()<max_in_flight){
             auto gap=occupied.gap(total,request_window);
             if(!gap){
-                if(!t.tail_assist || !assist_tail(t,tail_samples))break;
+                if(!t.tail_assist || now<t.next_tail_scan)break;
+                if(!assist_tail(t,tail_samples)){
+                    if(active_net>=64)t.next_tail_scan=now+std::chrono::milliseconds(40);
+                    break;
+                }
                 ++active_net;
                 continue;
             }
             if(auto retry=t.range_retries.lower_bound(gap->begin);retry!=t.range_retries.end()){
                 const auto boundary=retry->first==gap->begin?retry->second.end:retry->first;
-                if(boundary>gap->begin)gap->end=std::min(gap->end,boundary);
+                if(boundary>gap->begin){
+                    // Retry the original hole intact when possible. Never
+                    // stretch it across a live or already completed extent.
+                    if(retry->first==gap->begin && boundary>gap->end && boundary-gap->begin<=t.window)
+                        gap=occupied.gap(total,boundary-gap->begin);
+                    else gap->end=std::min(gap->end,boundary);
+                }
             }
             auto before=t.requests.size();start(t,*gap);
             if(t.requests.size()==before)break;

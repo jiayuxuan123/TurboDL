@@ -68,7 +68,7 @@ void help() {
         << "tdl-vnext --torrent FILE_OR_MAGNET -o DIRECTORY [OPTIONS]\n"
         << "tdl-vnext --metalink FILE -o FILE [--base-url URL] [--file-name NAME]\n"
 #ifndef TD_ENGINE_VERSION
-#define TD_ENGINE_VERSION "0.8.2-beta.3"
+#define TD_ENGINE_VERSION "0.8.2"
 #endif
         << "Transfer: --connections N --auto-concurrency --fast-verify --compute-sha256 --sha256 HEX --known-size BYTES\n"
         << "          --stable-key KEY --checkpoint-dir DIR --retry N --window-bytes N\n"
@@ -156,6 +156,8 @@ void report(td_engine* engine, const td_snapshot& s, uint64_t elapsed){
                          stats.identity==TD_VALIDATOR?"validator":"unverified";
     std::cout<<"{\"task_id\":"<<s.task_id<<",\"generation\":"<<s.generation<<",\"state\":"<<s.state<<",\"error_code\":"<<s.error<<",\"http_status\":"<<s.http_status<<",\"downloaded_bytes\":"<<s.downloaded_bytes<<",\"durable_bytes\":"<<s.durable_bytes<<",\"wire_bytes\":"<<s.wire_bytes<<",\"total_bytes\":"<<s.total_bytes<<",\"requests\":"<<s.request_count<<",\"active_requests\":"<<s.active_requests<<",\"peak_active_requests\":"<<s.peak_active_requests<<",\"negotiated_http_versions\":"<<metrics.negotiated_versions<<",\"peak_connections\":"<<metrics.peak_connections<<",\"identity\":"<<quote(identity)
         <<",\"reused_bytes\":"<<stats.reused_bytes<<",\"invalidated_bytes\":"<<stats.invalidated_bytes
+        <<",\"new_connections\":"<<metrics.new_connections<<",\"finished_requests\":"<<metrics.finished_requests
+        <<",\"task_first_byte_us\":"<<metrics.task_first_byte_microseconds<<",\"tls_us_sum\":"<<metrics.tls_microseconds_sum
         <<",\"tail_handoffs\":"<<stats.tail_handoffs<<",\"range_bytes\":"<<stats.range_bytes
         <<",\"concurrency_target\":"<<stats.concurrency_target<<",\"elapsed_ms\":"<<elapsed<<",\"sha256\":"<<quote(s.sha256)<<",\"message\":"<<quote(s.message)<<"}\n"<<std::flush;
 }
