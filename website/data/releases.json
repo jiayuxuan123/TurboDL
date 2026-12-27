@@ -180,7 +180,7 @@
         "name": "TurboDL-v0.8.2-polyglot-local.zip",
         "size": 100444953,
         "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.2/TurboDL-v0.8.2-polyglot-local.zip",
-        "downloads": 27,
+        "downloads": 28,
         "sha256": "e82427684c7b02ab1b88831453372e8dadc5577dd19d23069a8ed5cf1c324751"
       },
       {
@@ -194,6 +194,198 @@
   },
   "releases": [
     {
+      "tag": "v0.8.3-beta.2",
+      "name": "TurboDL v0.8.3-beta.2",
+      "published": "2026-12-27T14:16:31Z",
+      "prerelease": true,
+      "url": "https://github.com/jiayuxuan123/TurboDL/releases/tag/v0.8.3-beta.2",
+      "summary": "TurboDL v0.8.3-beta.2\n面向真实公网高并发连接保满与 99% 收尾加速的 C++20 共享原生引擎更新，Windows x64 DLL 与 Android 4 架构 16 KiB 对齐 `.so` 与云取 `YunGet v2.8.22` 逐字节一致。\n本版主要更新\n· **多波次引导队列（Guided Self-Scheduling）与 512 路热连接池**：将 `CURLMOPT_MAXCONNECTS` 提升至 `512`，非回环高并发保留 2–3 波未分配队列并按并发档位分级下限（`64 / 128 / 256 KiB`），连接数不再呈单调斜线跌落；公网代理热连接复用率达 93.0%，多余流量 0.00%。\n· **99% 尾段亚秒级热连接重派**：独立统计热复用连接首包耗时 `warm_startup_seconds`（不受首波 512 路冷 TLS 握手污…",
+      "assets": [
+        {
+          "name": "turbo-plugin-bootstrap-0.8.3-beta.2.jar",
+          "size": 9806,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbo-plugin-bootstrap-0.8.3-beta.2.jar",
+          "downloads": 0,
+          "sha256": "5733f3e55f49862a9e2a3e31047f22f46751ac5f428aafbcde02efb573a1d01a"
+        },
+        {
+          "name": "turbo-plugin-bootstrap-0.8.3-beta.2.module",
+          "size": 3273,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbo-plugin-bootstrap-0.8.3-beta.2.module",
+          "downloads": 0,
+          "sha256": "726b99594492d3f7f636f14aba74fcd1209b0da197dc9fdb22c0401e8a8efe7f"
+        },
+        {
+          "name": "turbo-plugin-bootstrap-0.8.3-beta.2.pom",
+          "size": 1395,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbo-plugin-bootstrap-0.8.3-beta.2.pom",
+          "downloads": 0,
+          "sha256": "24bbcc75a4106395d4c745b50ffc7e48c577003c3caea4b93e22257b451ebca1"
+        },
+        {
+          "name": "turbo-plugin-hls-0.8.3-beta.2.jar",
+          "size": 93599,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbo-plugin-hls-0.8.3-beta.2.jar",
+          "downloads": 0,
+          "sha256": "03b4b3e50979120151f67ea446133bfcbf774ddf3b2f0b5bb249d699fdf6fcf2"
+        },
+        {
+          "name": "turbo-plugin-hls-0.8.3-beta.2.module",
+          "size": 3424,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbo-plugin-hls-0.8.3-beta.2.module",
+          "downloads": 0,
+          "sha256": "e2f66f640b8c04721d488f1238e59e7f907af2566e767fc6c9a8ead21b71162f"
+        },
+        {
+          "name": "turbo-plugin-hls-0.8.3-beta.2.pom",
+          "size": 1596,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbo-plugin-hls-0.8.3-beta.2.pom",
+          "downloads": 0,
+          "sha256": "f5f48c44ece2ffa1be0777cb00313477c0eec5a22cc8ab33a1dd049979003a63"
+        },
+        {
+          "name": "turbo-plugin-js-0.8.3-beta.2.jar",
+          "size": 222860,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbo-plugin-js-0.8.3-beta.2.jar",
+          "downloads": 0,
+          "sha256": "f0cf8b9df482e2aa070e22fe666ffb9be7e71937d74d1e70883bc1145a2b6104"
+        },
+        {
+          "name": "turbo-plugin-js-0.8.3-beta.2.module",
+          "size": 3587,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbo-plugin-js-0.8.3-beta.2.module",
+          "downloads": 0,
+          "sha256": "fe1fc63bc87bc9792a8607dca4c9e36aab766a89b443f71e02d227bfeb71c907"
+        },
+        {
+          "name": "turbo-plugin-js-0.8.3-beta.2.pom",
+          "size": 1785,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbo-plugin-js-0.8.3-beta.2.pom",
+          "downloads": 0,
+          "sha256": "dcc86bf013646411855f9013d835df0ed39bff90142fb9f3b394c2833b5811a8"
+        },
+        {
+          "name": "turbo-plugin-parser-0.8.3-beta.2.jar",
+          "size": 50036,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbo-plugin-parser-0.8.3-beta.2.jar",
+          "downloads": 0,
+          "sha256": "05a5c7bfb61023aeb1382304f38e95c57c366f20493eb1345c3e883df9e77cd1"
+        },
+        {
+          "name": "turbo-plugin-parser-0.8.3-beta.2.module",
+          "size": 3439,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbo-plugin-parser-0.8.3-beta.2.module",
+          "downloads": 0,
+          "sha256": "dc897b73ac5aae8a605571ee5ec68a022e45bb7c4f1ec7149b7ddecc329b5bb6"
+        },
+        {
+          "name": "turbo-plugin-parser-0.8.3-beta.2.pom",
+          "size": 1599,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbo-plugin-parser-0.8.3-beta.2.pom",
+          "downloads": 0,
+          "sha256": "967b8e8e3b2f8cc4f4e6c9bf206d05781491821b05295420fc0aa0427d696504"
+        },
+        {
+          "name": "turbo-plugin-runtime-0.8.3-beta.2.jar",
+          "size": 108226,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbo-plugin-runtime-0.8.3-beta.2.jar",
+          "downloads": 0,
+          "sha256": "70b6201491d2cf45cc969e40708a314acff992ce78749035e824708594acea4c"
+        },
+        {
+          "name": "turbo-plugin-runtime-0.8.3-beta.2.module",
+          "size": 3279,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbo-plugin-runtime-0.8.3-beta.2.module",
+          "downloads": 0,
+          "sha256": "7c451ea318bd853ec71b2cd5249d9ed56cc636d11dc4085362517163d6f0e572"
+        },
+        {
+          "name": "turbo-plugin-runtime-0.8.3-beta.2.pom",
+          "size": 1403,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbo-plugin-runtime-0.8.3-beta.2.pom",
+          "downloads": 0,
+          "sha256": "4c0c8b6427d2a9913df8d20d52341f445133f587cfc69bf0f5be88f80b14a5a9"
+        },
+        {
+          "name": "turbodl-cli-all.jar",
+          "size": 5003332,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbodl-cli-all.jar",
+          "downloads": 0,
+          "sha256": "8d88c8232bd855962580a54da79b28e06a31663f0c2a4076210e5cd88805efc3"
+        },
+        {
+          "name": "turbodl-core-0.8.3-beta.2.jar",
+          "size": 579534,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbodl-core-0.8.3-beta.2.jar",
+          "downloads": 0,
+          "sha256": "0faa4d9cfdbcc34fdddca64d5df63f05333cd0cff274a46259c4a36a1b589200"
+        },
+        {
+          "name": "turbodl-core-0.8.3-beta.2.module",
+          "size": 3233,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbodl-core-0.8.3-beta.2.module",
+          "downloads": 0,
+          "sha256": "4116b08dd433d210e40e73e7e5e073a639c534763a2028443ef91f42d038e014"
+        },
+        {
+          "name": "turbodl-core-0.8.3-beta.2.pom",
+          "size": 1392,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/turbodl-core-0.8.3-beta.2.pom",
+          "downloads": 0,
+          "sha256": "55f18318ec89ebb3b598522a9f10da77aa9a9f77e38203deca12bdf806f267c6"
+        },
+        {
+          "name": "TurboDL-v0.8.3-beta.2-AB-REPORT.md",
+          "size": 1546,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/TurboDL-v0.8.3-beta.2-AB-REPORT.md",
+          "downloads": 0,
+          "sha256": "f7468104ed2f7b3c7c3a09814381901ff13864ba881eaacca6669db043842373"
+        },
+        {
+          "name": "TurboDL-v0.8.3-beta.2-linux-x64.deb",
+          "size": 5387300,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/TurboDL-v0.8.3-beta.2-linux-x64.deb",
+          "downloads": 0,
+          "sha256": "86c0254e9270473b797fa133a884cc3feb290d62bb3287c50cb3698a5cc99548"
+        },
+        {
+          "name": "TurboDL-v0.8.3-beta.2-linux-x64.tar.gz",
+          "size": 7315747,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/TurboDL-v0.8.3-beta.2-linux-x64.tar.gz",
+          "downloads": 0,
+          "sha256": "5b934d5fa7456582f7db4d44d5e6e0c4b16b6314ac3f4dd796b7027f6cf817dd"
+        },
+        {
+          "name": "TurboDL-v0.8.3-beta.2-mavenLocal.zip",
+          "size": 1024506,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/TurboDL-v0.8.3-beta.2-mavenLocal.zip",
+          "downloads": 0,
+          "sha256": "f0973646980db68d2c2f0c671c8174a163a37862a31c0e690253a727c0b7e49e"
+        },
+        {
+          "name": "TurboDL-v0.8.3-beta.2-PLATFORM-MATRIX.md",
+          "size": 1566,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/TurboDL-v0.8.3-beta.2-PLATFORM-MATRIX.md",
+          "downloads": 0,
+          "sha256": "ed3b01a6a548ed561d5a70fb7a3f1937d6f04d655a6f9066798405d19c78b3b8"
+        },
+        {
+          "name": "TurboDL-v0.8.3-beta.2-polyglot-local.zip",
+          "size": 100454178,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/TurboDL-v0.8.3-beta.2-polyglot-local.zip",
+          "downloads": 0,
+          "sha256": "3ecf5de429e9bafc38c91baddd1bce8e92b413aaf7c64383d7361cc5e9b55615"
+        },
+        {
+          "name": "TurboDL-v0.8.3-beta.2-SHA256SUMS.txt",
+          "size": 2553,
+          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.2/TurboDL-v0.8.3-beta.2-SHA256SUMS.txt",
+          "downloads": 0,
+          "sha256": "925538215c2315f58a68e5b01a1c33e618e0d130bc0f80b717b0814791dc57cb"
+        }
+      ]
+    },
+    {
       "tag": "v0.8.3-beta.1",
       "name": "TurboDL v0.8.3-beta.1",
       "published": "2026-12-27T09:59:23Z",
@@ -205,182 +397,182 @@
           "name": "turbo-plugin-bootstrap-0.8.3-beta.1.jar",
           "size": 9806,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbo-plugin-bootstrap-0.8.3-beta.1.jar",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "640d50097c80e778d2ca5d967316345080a05f7b55fcf8ff5ee66985aed1db1f"
         },
         {
           "name": "turbo-plugin-bootstrap-0.8.3-beta.1.module",
           "size": 3273,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbo-plugin-bootstrap-0.8.3-beta.1.module",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "058ae81ee5dd157292e7b43b0a1b6a860d9267b09a80f10e1c8c539a5c6d8794"
         },
         {
           "name": "turbo-plugin-bootstrap-0.8.3-beta.1.pom",
           "size": 1395,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbo-plugin-bootstrap-0.8.3-beta.1.pom",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "691dee5b4408fdcfe33c7feaa47a04c5a445c304adcdde63ac866ec6ce0daf28"
         },
         {
           "name": "turbo-plugin-hls-0.8.3-beta.1.jar",
           "size": 93599,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbo-plugin-hls-0.8.3-beta.1.jar",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "25009a303fa29c37d5824e01b9585b92f02e0787a3c41e55854d4fbdf5daf2c8"
         },
         {
           "name": "turbo-plugin-hls-0.8.3-beta.1.module",
           "size": 3424,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbo-plugin-hls-0.8.3-beta.1.module",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "550365e5d5ff5538f1ec615c7d1b8be34d9617e6a0892804e08bae1b882e1a72"
         },
         {
           "name": "turbo-plugin-hls-0.8.3-beta.1.pom",
           "size": 1596,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbo-plugin-hls-0.8.3-beta.1.pom",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "5b8ac2834c835c8d042f58468658db28295583b2fe3b1486759c722b34dbda1e"
         },
         {
           "name": "turbo-plugin-js-0.8.3-beta.1.jar",
           "size": 222860,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbo-plugin-js-0.8.3-beta.1.jar",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "69fa200e99a0d3a4bdf5dccc5c5b9bd4c41ccba86e7f1f1e947aad495c3584fd"
         },
         {
           "name": "turbo-plugin-js-0.8.3-beta.1.module",
           "size": 3587,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbo-plugin-js-0.8.3-beta.1.module",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "e35512b8e65f7b2ec9152281ed2fefb618596cae53a739cce0474c5dde879b7e"
         },
         {
           "name": "turbo-plugin-js-0.8.3-beta.1.pom",
           "size": 1785,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbo-plugin-js-0.8.3-beta.1.pom",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "69d82c04a69f75a4dc9ae7a96f7c84c78647afdf0b3da0bca39728923a520cf4"
         },
         {
           "name": "turbo-plugin-parser-0.8.3-beta.1.jar",
           "size": 50036,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbo-plugin-parser-0.8.3-beta.1.jar",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "be590a617954c77f9eb95c4bcca9ca3e01d9cdb4c19dcfb77204c6f710f6c97f"
         },
         {
           "name": "turbo-plugin-parser-0.8.3-beta.1.module",
           "size": 3439,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbo-plugin-parser-0.8.3-beta.1.module",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "1b5e30b44d116dd8c1a93507891fe4b947255b17e2da94a5b4f66bfbf3f3bbcc"
         },
         {
           "name": "turbo-plugin-parser-0.8.3-beta.1.pom",
           "size": 1599,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbo-plugin-parser-0.8.3-beta.1.pom",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "c84ba71ddc34d400ff7b7b6877ace875eda45f2bd471acdac0ddb5864e941325"
         },
         {
           "name": "turbo-plugin-runtime-0.8.3-beta.1.jar",
           "size": 108226,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbo-plugin-runtime-0.8.3-beta.1.jar",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "7d5d257cf11fef4ff9a9673cfd2d3fa3eb84157661772c25d521221db49ac0dd"
         },
         {
           "name": "turbo-plugin-runtime-0.8.3-beta.1.module",
           "size": 3279,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbo-plugin-runtime-0.8.3-beta.1.module",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "2242e11ebab737d58e81f14e8e129779acdf4167622a0424f05af3cd7849bc7b"
         },
         {
           "name": "turbo-plugin-runtime-0.8.3-beta.1.pom",
           "size": 1403,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbo-plugin-runtime-0.8.3-beta.1.pom",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "163561cf0f254abf471dcdc8109c4445b144a40a282f477e669263f9a6b54b18"
         },
         {
           "name": "turbodl-cli-all.jar",
           "size": 5003332,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbodl-cli-all.jar",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "9ab02e7356208cb0de7bf61b6da91289afc803e69704f56f4a7aed8c3017498c"
         },
         {
           "name": "turbodl-core-0.8.3-beta.1.jar",
           "size": 579534,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbodl-core-0.8.3-beta.1.jar",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "d32ed6eee476e74b41093144d9a45de7badda2fe7cf605183c9fc9007de8f7f3"
         },
         {
           "name": "turbodl-core-0.8.3-beta.1.module",
           "size": 3233,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbodl-core-0.8.3-beta.1.module",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "6c0391c11a4680f7fc4786b57f353055defdd946daa950629b07938e96dbd9d0"
         },
         {
           "name": "turbodl-core-0.8.3-beta.1.pom",
           "size": 1392,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/turbodl-core-0.8.3-beta.1.pom",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "d9aaa5fc4de7670c9d0354a113b10eab0f1862879850931e71f53ceb91bfc92d"
         },
         {
           "name": "TurboDL-v0.8.3-beta.1-AB-REPORT.md",
           "size": 1546,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/TurboDL-v0.8.3-beta.1-AB-REPORT.md",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "a1a6d708a8049e04e984abbc4bfc8864e44c2dadf24f091c382640731bb4b05b"
         },
         {
           "name": "TurboDL-v0.8.3-beta.1-linux-x64.deb",
           "size": 5384170,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/TurboDL-v0.8.3-beta.1-linux-x64.deb",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "32746dcd80f60de1d58268d28ad0ab02846e28c8e1728c81e3f9b16f6588ee44"
         },
         {
           "name": "TurboDL-v0.8.3-beta.1-linux-x64.tar.gz",
           "size": 7314404,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/TurboDL-v0.8.3-beta.1-linux-x64.tar.gz",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "fb946efcbcb9582b79287a9ed44031a83ff310d7f745fd78a6dce9d8dc66d498"
         },
         {
           "name": "TurboDL-v0.8.3-beta.1-mavenLocal.zip",
           "size": 1024522,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/TurboDL-v0.8.3-beta.1-mavenLocal.zip",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "9c398c5e949440a88a5579916e8160a8f9ea71c673ccb9a73df99de49829c90f"
         },
         {
           "name": "TurboDL-v0.8.3-beta.1-PLATFORM-MATRIX.md",
           "size": 1566,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/TurboDL-v0.8.3-beta.1-PLATFORM-MATRIX.md",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "3dbe4e44fdd3efcad7dc3254937099b74fdb5b7c720f20b4d386de307876a58e"
         },
         {
           "name": "TurboDL-v0.8.3-beta.1-polyglot-local.zip",
           "size": 100439142,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/TurboDL-v0.8.3-beta.1-polyglot-local.zip",
-          "downloads": 0,
+          "downloads": 13,
           "sha256": "3b7d4a97d386c776665278f4a686c7b1c34e489e809c04bfa0000f13144f5972"
         },
         {
           "name": "TurboDL-v0.8.3-beta.1-SHA256SUMS.txt",
           "size": 2553,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.3-beta.1/TurboDL-v0.8.3-beta.1-SHA256SUMS.txt",
-          "downloads": 0,
+          "downloads": 1,
           "sha256": "a838890b333045ecdca6083bc771cf84b59e5b976b49414961a6c90ca0207443"
         }
       ]
@@ -565,7 +757,7 @@
           "name": "TurboDL-v0.8.2-polyglot-local.zip",
           "size": 100444953,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.8.2/TurboDL-v0.8.2-polyglot-local.zip",
-          "downloads": 27,
+          "downloads": 28,
           "sha256": "e82427684c7b02ab1b88831453372e8dadc5577dd19d23069a8ed5cf1c324751"
         },
         {
@@ -3200,7 +3392,7 @@
           "name": "TurboDL-v0.6.0-polyglot-local.zip",
           "size": 90404079,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.6.0/TurboDL-v0.6.0-polyglot-local.zip",
-          "downloads": 25,
+          "downloads": 27,
           "sha256": "745096988437c81ffc4a4eb77ed247762127bb645e7c657dcccb4edc4e2b419a"
         },
         {
@@ -3692,7 +3884,7 @@
           "name": "turbodl-core-0.5.0.10.jar",
           "size": 575919,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.10/turbodl-core-0.5.0.10.jar",
-          "downloads": 3,
+          "downloads": 4,
           "sha256": "1ddc73a778a8681cc6f54e6d83c21bdc7c5ed3fcd2b51e00f84720584f533649"
         },
         {
@@ -3936,7 +4128,7 @@
           "name": "turbo-plugin-bootstrap-0.5.0.8.jar",
           "size": 9806,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.8/turbo-plugin-bootstrap-0.5.0.8.jar",
-          "downloads": 5,
+          "downloads": 6,
           "sha256": "ac12fd885c6a058bf0ae064f0dbe40cc7a3e647755b64099841bc758a2dc436c"
         },
         {
@@ -4062,7 +4254,7 @@
           "name": "turbodl-core-0.5.0.8.pom",
           "size": 1387,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.8/turbodl-core-0.5.0.8.pom",
-          "downloads": 2,
+          "downloads": 3,
           "sha256": "9efb2ecd7dfd250a78c5a21dd3965057a292fea2d587e73f42f25d95b59f3832"
         },
         {
@@ -4945,7 +5137,7 @@
           "name": "turbodl-core-0.5.0.3.module",
           "size": 3208,
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.3/turbodl-core-0.5.0.3.module",
-          "downloads": 5,
+          "downloads": 6,
           "sha256": "dc09670b13538994f59ded261899cf5d94fcd97fee80b3e2d6ec14f1116deaed"
         },
         {
@@ -5345,156 +5537,6 @@
           "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.1/TurboDL-v0.5.0.1-SHA256SUMS.txt",
           "downloads": 7,
           "sha256": "9b1d370994b26cb13c588dcc1567cb2d782d160b4c87c28acc4e7cbe6881d30b"
-        }
-      ]
-    },
-    {
-      "tag": "v0.5.0.0",
-      "name": "TurboDL 0.5.0.0：断点身份自校验与宿主控制强化",
-      "published": "2026-11-05T15:37:46Z",
-      "prerelease": false,
-      "url": "https://github.com/jiayuxuan123/TurboDL/releases/tag/v0.5.0.0",
-      "summary": "TurboDL 0.5.0.0 —— 断点身份自校验 + 宿主控制强化 + 高并发稳定性\n【断点与数据安全】\n· 侧车快照内嵌目标文件身份（Windows ADS / POSIX / Android 设备号与 inode）：同长度文件替换不再误复用旧进度；\n· 旧版 v1 侧车采取严格取样校验后接纳，无法核验时完整保留原数据与断点；\n· 新增 UnverifiableResumePolicy.FAIL：宿主可在无法核验历史断点时要求报错并保留进度，不静默擦除用户数据；\n· 强 ETag 变化时若无全文件 SHA-256 校验且无法证实一致，拒绝混编并保留旧断点。\n【调度与高并发】\n· 修复已恢复任务在 256 任务终态队列轮转时的竞态清理；\n· 单 client 全局连接预算与公平 FIFO 任务槽，支持动态限制切换；\n· 尾段辅助（tail assist）阈值与动态分段策略收敛；\n· 4…",
-      "assets": [
-        {
-          "name": "turbo-plugin-bootstrap-0.5.0.0.jar",
-          "size": 9806,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbo-plugin-bootstrap-0.5.0.0.jar",
-          "downloads": 4,
-          "sha256": "964c47c2834b6048b271bcbd5ac5f9418ac922441a01bbe4bfe995dd6d7a785d"
-        },
-        {
-          "name": "turbo-plugin-bootstrap-0.5.0.0.module",
-          "size": 3228,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbo-plugin-bootstrap-0.5.0.0.module",
-          "downloads": 3,
-          "sha256": "fcdef3339b68dbac3b3ef320fac7b5badf3d6897a3e20fb5ece95188df25878e"
-        },
-        {
-          "name": "turbo-plugin-bootstrap-0.5.0.0.pom",
-          "size": 1380,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbo-plugin-bootstrap-0.5.0.0.pom",
-          "downloads": 2,
-          "sha256": "a1c3c7888c84cab070bc2a8846261249c0a25203dca9ff9b1aefe3f3dce819d3"
-        },
-        {
-          "name": "turbo-plugin-hls-0.5.0.0.jar",
-          "size": 81803,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbo-plugin-hls-0.5.0.0.jar",
-          "downloads": 4,
-          "sha256": "42e443d04d60d3533f685a313181ccf95d8bde0425ced71e7ccef4b047489321"
-        },
-        {
-          "name": "turbo-plugin-hls-0.5.0.0.module",
-          "size": 3379,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbo-plugin-hls-0.5.0.0.module",
-          "downloads": 2,
-          "sha256": "6fbbc3e10161e7d3a8c879fe7334dbe682c32f791a03998bc734ba4be9abe4f8"
-        },
-        {
-          "name": "turbo-plugin-hls-0.5.0.0.pom",
-          "size": 1581,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbo-plugin-hls-0.5.0.0.pom",
-          "downloads": 2,
-          "sha256": "05c70d8f29762430e7c9ef7158da764e63effbe2a73f2c57df7bf05df901869a"
-        },
-        {
-          "name": "turbo-plugin-js-0.5.0.0.jar",
-          "size": 222860,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbo-plugin-js-0.5.0.0.jar",
-          "downloads": 5,
-          "sha256": "79b54d13456f376e671c36b2699183ab0f8e90125e4c8daa564987b1bb360a77"
-        },
-        {
-          "name": "turbo-plugin-js-0.5.0.0.module",
-          "size": 3542,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbo-plugin-js-0.5.0.0.module",
-          "downloads": 2,
-          "sha256": "070d3fe65375ccf83542023508d06d49551ea48f213f5cacba894356e89397ed"
-        },
-        {
-          "name": "turbo-plugin-js-0.5.0.0.pom",
-          "size": 1770,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbo-plugin-js-0.5.0.0.pom",
-          "downloads": 3,
-          "sha256": "51bb3c82434cc7b1d8ce90db72a9539502498b39c9f72fa280b824a14caa6321"
-        },
-        {
-          "name": "turbo-plugin-parser-0.5.0.0.jar",
-          "size": 50036,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbo-plugin-parser-0.5.0.0.jar",
-          "downloads": 3,
-          "sha256": "07aa210514eb182819578d4601c729b36510c60c9952e2079791a4b49a340a74"
-        },
-        {
-          "name": "turbo-plugin-parser-0.5.0.0.module",
-          "size": 3394,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbo-plugin-parser-0.5.0.0.module",
-          "downloads": 2,
-          "sha256": "36f351eb2fd4dfd53c4d048e16e5e6a2d051a9536f18acf902fa98a4bf5340ca"
-        },
-        {
-          "name": "turbo-plugin-parser-0.5.0.0.pom",
-          "size": 1584,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbo-plugin-parser-0.5.0.0.pom",
-          "downloads": 2,
-          "sha256": "9b69448cc404a5e0e751aa57a979925faca91b3770df1e5eaae0f7f88f1b626e"
-        },
-        {
-          "name": "turbo-plugin-runtime-0.5.0.0.jar",
-          "size": 108226,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbo-plugin-runtime-0.5.0.0.jar",
-          "downloads": 4,
-          "sha256": "9da797d496c7e16801bf1eaef812400045392e8b28912c1784bd502ea490d05f"
-        },
-        {
-          "name": "turbo-plugin-runtime-0.5.0.0.module",
-          "size": 3244,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbo-plugin-runtime-0.5.0.0.module",
-          "downloads": 1,
-          "sha256": "c483dc5d5c197c6ed74ee302b33a363e12acccaa3964e38a2f84ffa80dfc260d"
-        },
-        {
-          "name": "turbo-plugin-runtime-0.5.0.0.pom",
-          "size": 1393,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbo-plugin-runtime-0.5.0.0.pom",
-          "downloads": 2,
-          "sha256": "57277f201d09c8694ea58b83ea3702d663854d4eccae9ce6b1038d00daf495ea"
-        },
-        {
-          "name": "turbodl-cli-all.jar",
-          "size": 4929446,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbodl-cli-all.jar",
-          "downloads": 13,
-          "sha256": "351d087cf898136d57d26c5618136a24a1ca5717053073675b0acfc2534607c9"
-        },
-        {
-          "name": "turbodl-core-0.5.0.0.jar",
-          "size": 505401,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbodl-core-0.5.0.0.jar",
-          "downloads": 2,
-          "sha256": "4d2ff8425f044e514b0b03fb5a7eb72ba8b831a00d79156cd22383cc04328a98"
-        },
-        {
-          "name": "turbodl-core-0.5.0.0.module",
-          "size": 3208,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbodl-core-0.5.0.0.module",
-          "downloads": 2,
-          "sha256": "12e799fd32e5fb90423227d4962f968b1b696c9a378af87f9334eabbb915e4b3"
-        },
-        {
-          "name": "turbodl-core-0.5.0.0.pom",
-          "size": 1387,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/turbodl-core-0.5.0.0.pom",
-          "downloads": 2,
-          "sha256": "3b43077a6c1440faa5b67a96c4fb38de9d44acfb9d97f318e022f0ac49357dc3"
-        },
-        {
-          "name": "TurboDL-v0.5.0.0-mavenLocal.zip",
-          "size": 941563,
-          "url": "https://github.com/jiayuxuan123/TurboDL/releases/download/v0.5.0.0/TurboDL-v0.5.0.0-mavenLocal.zip",
-          "downloads": 4,
-          "sha256": "60897798eb8951a4080665491eb9b41f85635f89ea4a36b7642ea7a0878ebe4b"
         }
       ]
     }
