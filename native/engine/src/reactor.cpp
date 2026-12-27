@@ -327,7 +327,7 @@ struct td_engine {
         journal=std::make_unique<td::Journal>(directory/"checkpoints.sqlite3");
         multi=curl_multi_init();if(!multi)throw std::runtime_error("HTTP loop initialization failed");
         curl_multi_setopt(multi,CURLMOPT_MAX_TOTAL_CONNECTIONS,static_cast<long>(o.max_total_connections));
-        curl_multi_setopt(multi,CURLMOPT_MAXCONNECTS,std::min<long>(static_cast<long>(o.max_total_connections),64L));
+        curl_multi_setopt(multi,CURLMOPT_MAXCONNECTS,std::min<long>(static_cast<long>(o.max_total_connections),512L));
         domain_id=td::process_resources().join(o.max_total_connections,o.buffer_budget_bytes,o.struct_size>=sizeof(o)?o.global_speed_limit_bytes_per_second:0,o.max_active_tasks,[this]{curl_multi_wakeup(multi);});
         try{reactor=std::thread([this]{run();});}catch(...){td::process_resources().leave(domain_id);curl_multi_cleanup(multi);throw;}
     }
@@ -1067,7 +1067,7 @@ struct td_engine {
             auto& speed=t.speeds[r.source_identity];
             if(!r.forbid_reuse){
                 const auto startup=std::chrono::duration<double>(r.first_byte_at-r.started_at).count();
-                speed.observe(measured,startup,finished_at,r.body_bytes);
+                speed.observe(measured,startup,finished_at,r.body_bytes,r.reused_connection);
             }
             if(source.rate_limit_ceiling>0 && r.started_at>source.last_rate_limit_wave){
                 ++source.clean_completions_since_limit;
@@ -1174,7 +1174,11 @@ struct td_engine {
         if(!t.range_supported || !t.retry_count || t.requests.empty())return;
         const auto now=Clock::now();
         if(now<t.next_stall_check)return;
-        t.next_stall_check=now+std::chrono::milliseconds(125);
+        const uint32_t eff_cap=std::min(t.connections,t.host_limit);
+        const bool warm_idle_pool=t.total>0 && t.metrics.finished_requests>=16 &&
+            t.requests.size()<=32 && t.requests.size()<eff_cap;
+        const bool final_tail=warm_idle_pool && t.requests.size()<=24 && !t.loopback;
+        t.next_stall_check=now+std::chrono::milliseconds(final_tail?40:125);
         if(td::process_resources().speed_limited() || t.task_speed_limit.load(std::memory_order_relaxed))return;
         auto eligible=[](const Request& req){
             return req.easy && !req.network_done && !req.paused && req.http && req.headers_ready &&
@@ -1205,7 +1209,7 @@ struct td_engine {
         const bool silent_tail=t.sources.size()==1 && t.total>0 &&
             t.coverage.bytes()>=static_cast<uint64_t>(t.total-t.total/4) &&
             waiting_start==t.requests.size();
-        unsigned probes_left=4;
+        unsigned probes_left=std::clamp<unsigned>(static_cast<unsigned>(t.connections/32u),4u,16u);
         PeerSpeeds samples;
         for(const auto& request:t.requests){
             auto& slow=*request;
@@ -1214,11 +1218,38 @@ struct td_engine {
                (slow.status==0 || (slow.status==206 && slow.headers_ready))){
                 const auto since=slow.headers_ready?slow.headers_at:slow.started_at;
                 const auto sample=t.speeds.find(slow.source_identity);
-                if(probes_left && (isolated_start || silent_tail) && sample!=t.speeds.end() &&
-                   sample->second.stalled_start(since,now,std::min(t.connections,t.host_limit))){
+                const bool tail_wait_reclaim=warm_idle_pool && t.throttled_reclaims[slow.assigned.begin]<4 &&
+                    t.total_throttled_reclaims<max_task_throttled;
+                bool start_stalled=false;
+                if(sample!=t.speeds.end()){
+                    if(tail_wait_reclaim){
+                        const double wait_sec=std::chrono::duration<double>(now-since).count();
+                        // Use warm keep-alive startup latency (not polluted by Wave-1 512-TLS burst)
+                        // so the last 1-24 tail sockets escape in 0.35-0.9s instead of 3.0s!
+                        const double ref_warm=sample->second.warm_startup_seconds>0.0
+                            ? sample->second.warm_startup_seconds
+                            : std::min(sample->second.startup_seconds,0.45);
+                        const double tail_grace=final_tail
+                            ? std::clamp(ref_warm*3.5,0.35,0.95)
+                            : std::clamp(ref_warm*4.5,1.0,2.2);
+                        start_stalled=wait_sec>=tail_grace;
+                    }else{
+                        start_stalled=sample->second.stalled_start(since,now,static_cast<uint32_t>(t.requests.size()));
+                    }
+                }
+                if(probes_left && (isolated_start || silent_tail || tail_wait_reclaim) && start_stalled){
                     --probes_left;
                     slow.forbid_reuse=true;
-                    slow.network_result=CURLE_OPERATION_TIMEDOUT;
+                    if(tail_wait_reclaim){
+                        // Re-dispatch cleanly onto a warm keep-alive socket without
+                        // burning network retry budget on a single tail straggler.
+                        ++t.throttled_reclaims[slow.assigned.begin];
+                        ++t.total_throttled_reclaims;
+                        slow.redispatched=true;
+                        slow.network_result=CURLE_OK;
+                    }else{
+                        slow.network_result=CURLE_OPERATION_TIMEDOUT;
+                    }
                     detach(slow);
                     any_reclaimed=true;
                     continue;
@@ -1229,7 +1260,36 @@ struct td_engine {
             const auto idle=now-slow.last_body_at;
             const auto found_speed=t.speeds.find(slow.source_identity);
             const bool slow_paced_source=found_speed!=t.speeds.end() && found_speed->second.bytes_per_second>0.0 && found_speed->second.bytes_per_second<64.0*1024.0;
-            const auto peer_idle_limit=slow_paced_source?std::chrono::seconds(5):std::chrono::seconds(2);
+            // In final_tail (last <=24 sockets with warm pool idle), reclaim stalled sockets
+            // cleanly onto warm keep-alive sockets in 450-1100ms instead of waiting 2s + cold TLS!
+            const double ref_warm=(found_speed!=t.speeds.end() && found_speed->second.warm_startup_seconds>0.0)
+                ? found_speed->second.warm_startup_seconds
+                : (found_speed!=t.speeds.end()?std::min(found_speed->second.startup_seconds,0.45):0.25);
+            const bool can_warm_idle_reclaim=final_tail && !slow_paced_source &&
+                t.throttled_reclaims[slow.cursor]<4 && t.total_throttled_reclaims<max_task_throttled;
+            const auto warm_idle_limit=std::chrono::milliseconds(
+                static_cast<int64_t>(std::clamp(ref_warm*4500.0,450.0,1100.0)));
+            if(can_warm_idle_reclaim && !backpressured && probes_left && idle>=warm_idle_limit){
+                --probes_left;
+                ++t.throttled_reclaims[slow.cursor];
+                ++t.total_throttled_reclaims;
+                slow.forbid_reuse=true;
+                slow.redispatched=true;
+                slow.network_result=CURLE_OK;
+                detach(slow);
+                flush(slow);
+                any_reclaimed=true;
+                continue;
+            }
+            // Scale idle grace by CURRENT live fanout (not static cap), so shared-pipe
+            // high concurrency avoids false timeouts while the last 1-16 tail sockets
+            // still reclaim rapidly.
+            const size_t live_fanout=t.requests.size();
+            const auto peer_idle_limit=live_fanout>=128
+                ? std::chrono::seconds(8)
+                : (live_fanout>=32 || slow_paced_source)
+                    ? std::chrono::seconds(5)
+                    : std::chrono::seconds(2);
             bool should_reclaim=false;
             if(idle>=peer_idle_limit){
                 should_reclaim=found_speed!=t.speeds.end() && found_speed->second.last_completed_at>slow.last_body_at;
@@ -1257,29 +1317,42 @@ struct td_engine {
                 ++all_stalled_count;
             }
             // Per-connection throttled straggler replacement: catch severe single-socket
-            // crawls (including high-fanout 128-512 cloud-drive stragglers) without
-            // thrashing healthy waves or write-backpressured links.
-            if(!backpressured && probes_left && t.tail_assist && t.sources.size()==1 && slow.body_bytes>=4096){
+            // crawls (including high-fanout 128-512 cloud-drive stragglers) AND
+            // final_tail stragglers (eliminating the 1..4095 B dead zone!).
+            if(!backpressured && probes_left && t.tail_assist && t.sources.size()==1 &&
+               (slow.body_bytes>=4096 || (final_tail && slow.body_bytes>0))){
                 const auto active_elapsed=now>slow.first_byte_at+slow.paused_total?(now-slow.first_byte_at-slow.paused_total):Clock::duration::zero();
                 const double age=std::chrono::duration<double>(active_elapsed).count();
-                const uint32_t fanout=std::min(t.connections,t.host_limit);
-                const double min_age=fanout>=128?2.0:1.0;
+                const size_t live_now=t.requests.size();
+                const bool tail_endgame=warm_idle_pool;
+                const bool fast_final=final_tail;
+                const double min_age=fast_final?0.25:(tail_endgame?1.0:(live_now>=128?2.0:1.0));
                 if(age>=min_age){
                     const double slow_bps=effective_bps(slow,now);
                     const auto [fast_bps,ref_startup]=peer_speed(samples,t,slow.source_identity,now);
-                    const double crawl_ceiling=std::clamp(fast_bps*0.05,64.0*1024.0,256.0*1024.0);
-                    if(fast_bps>=256.0*1024.0 && slow_bps<crawl_ceiling && slow_bps<fast_bps*0.12){
+                    const double ratio_limit=fast_final?0.45:(tail_endgame?0.25:0.12);
+                    const double crawl_ceiling=fast_final
+                        ? std::clamp(fast_bps*0.45,192.0*1024.0,2048.0*1024.0)
+                        : (tail_endgame
+                            ? std::clamp(fast_bps*0.25,96.0*1024.0,512.0*1024.0)
+                            : std::clamp(fast_bps*0.05,64.0*1024.0,256.0*1024.0));
+                    if(fast_bps>=256.0*1024.0 && slow_bps<crawl_ceiling && slow_bps<fast_bps*ratio_limit){
                         const uint64_t remaining=slow.assigned.end-slow.cursor;
                         const double eta=static_cast<double>(remaining)/std::max(1.0,slow_bps);
                         const double startup=std::max(0.05,ref_startup);
-                        if(eta>=std::max(1.2,startup*4.0) && t.total_throttled_reclaims<max_task_throttled){
+                        const double min_eta=fast_final?0.35:(tail_endgame?1.2:std::max(1.2,startup*4.0));
+                        const uint32_t max_offset_reclaims=fast_final?5u:2u;
+                        if(eta>=min_eta && t.total_throttled_reclaims<max_task_throttled){
                             auto& reclaims=t.throttled_reclaims[slow.cursor];
-                            if(reclaims<2){
+                            if(reclaims<max_offset_reclaims){
                                 slow.forbid_reuse=true;
                                 --probes_left;
                                 ++reclaims;
                                 ++t.total_throttled_reclaims;
-                                t.fresh_connect_offsets.insert(slow.cursor);
+                                // In tail end-game with finished requests, let the replacement
+                                // land on a warm keep-alive socket from libcurl's pool instead
+                                // of forcing a brand-new cold TLS handshake!
+                                if(!tail_endgame)t.fresh_connect_offsets.insert(slow.cursor);
                                 slow.redispatched=true;
                                 slow.network_result=CURLE_OK;
                                 detach(slow);
@@ -1307,7 +1380,10 @@ struct td_engine {
         if(t.sources.size()!=1 && t.expected.empty())return false;
         if(disk.pending_write_bytes()*4>=write_backpressure_ceiling()*3)return false;
         for(const auto& req:t.requests)if(req->paused)return false;
-        const bool high_concurrency=t.requests.size()>=32;
+        const size_t live_count=t.requests.size();
+        const bool high_concurrency=live_count>=64;
+        const bool warm_pool=t.metrics.finished_requests>=8;
+        const bool final_tail=warm_pool && live_count<=24 && !t.loopback;
         auto now=Clock::now();
         Request* best=nullptr;
         double best_eta=-1.0;
@@ -1317,9 +1393,11 @@ struct td_engine {
             if(!slow.easy || slow.network_done || slow.paused || !slow.http || !slow.headers_ready || slow.error || slow.first_byte_at==Clock::time_point{} || !t.range_supported || slow.cursor>=slow.assigned.end)continue;
             const auto remaining=slow.assigned.end-slow.cursor;
             const bool large_file=t.total>=16LL*1024*1024;
-            const uint8_t max_splits=large_file?10:6;
-            const uint64_t min_remaining=large_file?(64ULL*1024):16384ULL;
-            const auto split_cooldown=std::chrono::milliseconds(120);
+            const uint8_t max_splits=large_file?12:6;
+            const uint64_t min_remaining=final_tail
+                ? (16ULL*1024)
+                : (warm_pool ? (high_concurrency?(48ULL*1024):(32ULL*1024)) : (large_file?(64ULL*1024):16384ULL));
+            const auto split_cooldown=std::chrono::milliseconds(final_tail?60:120);
             if(slow.tail_splits>=max_splits || remaining<min_remaining ||
                (slow.last_tail_split_at!=Clock::time_point{} && (now-slow.last_tail_split_at)<split_cooldown))continue;
             const double measured_bps=effective_bps(slow,now);
@@ -1328,31 +1406,42 @@ struct td_engine {
             const auto [ref_speed,ref_startup]=peer_speed(samples,t,slow.source_identity,now);
             const bool has_sample=ref_speed>0.0;
             const double slow_bps=std::max(1.0,measured_bps);
-            if(!has_sample && (slow.tail_splits || t.requests.size()!=1 || slow.assigned.begin!=0 ||
+            if(!has_sample && (slow.tail_splits || live_count!=1 || slow.assigned.begin!=0 ||
                                t.total<0 || slow.assigned.end!=static_cast<uint64_t>(t.total)))continue;
             const auto first_startup=std::chrono::duration<double>(slow.first_byte_at-slow.started_at).count();
             const auto startup=std::max(.005,ref_startup>0.0?ref_startup:first_startup);
+            const auto speed_it=t.speeds.find(slow.source_identity);
+            const double warm_st=(speed_it!=t.speeds.end() && speed_it->second.warm_startup_seconds>0.0)
+                ? speed_it->second.warm_startup_seconds
+                : 0.10;
             // Idle helpers reuse warm keep-alive sockets in curl_multi rather than
             // paying cold Wave-1 TCP+TLS handshake latency again.
-            const double helper_startup=(large_file && t.metrics.finished_requests>0)?std::min(startup,0.15):startup;
+            const double helper_startup=(large_file && warm_pool)?std::min(startup,std::min(warm_st,0.12)):startup;
             const double eta=static_cast<double>(remaining)/slow_bps;
             const auto active_elapsed=now>slow.first_byte_at+slow.paused_total?(now-slow.first_byte_at-slow.paused_total):Clock::duration::zero();
             const double age=std::chrono::duration<double>(active_elapsed).count();
-            // A measured order-of-magnitude gap is very different from
-            // normal TCP jitter. Let the peer take almost the entire suffix.
             const bool outlier=large_file && has_sample && measured_bps>0 &&
-                               ref_speed>=slow_bps*6.0 && slow.body_bytes>=8192;
-            if(high_concurrency && (!outlier || eta<1.0))continue;
+                               ref_speed>=slow_bps*(warm_pool?3.5:6.0) && slow.body_bytes>=8192;
+            if(high_concurrency){
+                const double min_high_eta=outlier?0.75:(warm_pool?1.2:3.0);
+                if((!warm_pool && !outlier) || eta<min_high_eta)continue;
+            }
             if(outlier){slow.forbid_reuse=true;curl_easy_setopt(slow.easy,CURLOPT_FORBID_REUSE,1L);}
-            if(large_file){
-                if(age<std::max(!outlier?0.25:0.15,helper_startup*1.5) || eta<=std::max(has_sample?0.30:0.25,helper_startup*2.0))continue;
+            if(final_tail){
+                if(age<0.12 || eta<=std::max(0.22,helper_startup*1.8))continue;
+            }else if(large_file){
+                if(age<std::max(!outlier?0.25:0.15,helper_startup*1.5) || eta<=std::max(has_sample?0.35:0.25,helper_startup*2.0))continue;
             }else{
                 if(age<std::max(0.18,startup*2.5) || eta<=std::max(has_sample?0.20:0.25,startup*3.5))continue;
             }
             const double fast=has_sample?ref_speed:slow_bps;
-            const uint64_t min_keep=outlier?
-                static_cast<uint64_t>(std::clamp(slow_bps*helper_startup,16384.0,131072.0)):
-                large_file?std::clamp<uint64_t>(remaining/5,32ULL*1024,512ULL*1024):(remaining>=131072?32768ULL:8192ULL);
+            const uint64_t min_keep=final_tail
+                ? (remaining<=65536ULL?8192ULL:16384ULL)
+                : (outlier
+                    ? static_cast<uint64_t>(std::clamp(slow_bps*helper_startup,16384.0,65536.0))
+                    : ((warm_pool && remaining<=131072ULL)
+                        ? 16384ULL
+                        : (large_file?std::clamp<uint64_t>(remaining/4,16384ULL,262144ULL):(remaining>=131072?32768ULL:8192ULL))));
             if(remaining<=min_keep*2)continue;
             uint64_t retained=min_keep;
             if(measured_bps>0.0 && slow_bps>=fast*0.15){
@@ -1360,9 +1449,9 @@ struct td_engine {
                 retained=std::clamp<uint64_t>(static_cast<uint64_t>(share),min_keep,remaining-min_keep);
             }
             const double joint_eta=std::max(static_cast<double>(retained)/slow_bps,helper_startup+static_cast<double>(remaining-retained)/fast);
-            const double min_gain=large_file?std::max(0.12,helper_startup*0.6):std::max(0.075,startup);
+            const double min_gain=final_tail?0.08:(high_concurrency?0.25:(large_file?std::max(0.12,helper_startup*0.6):std::max(0.075,startup)));
             if(eta-joint_eta<min_gain)continue;
-            if(large_file && joint_eta>eta*0.86)continue;
+            if(large_file && joint_eta>eta*(high_concurrency?0.78:0.86))continue;
             if(eta>best_eta){
                 best=&slow;
                 best_eta=eta;
@@ -1775,7 +1864,12 @@ struct td_engine {
         if(active_net>=ceiling || t.requests.size()>=max_in_flight)return;
         auto& occupied=t.occupied_scratch;
         occupied=t.coverage;
-        for(const auto& request:t.requests)occupied.add(request->assigned.begin,request->assigned.end);
+        for(const auto& request:t.requests){
+            // A redispatched request only owns its already-buffered prefix [begin, cursor);
+            // its remaining suffix [cursor, end) is immediately available for a warm socket.
+            const uint64_t end=(request->network_done && request->redispatched)?request->cursor:request->assigned.end;
+            if(end>request->assigned.begin)occupied.add(request->assigned.begin,end);
+        }
         const auto now=Clock::now();
         for(const auto& [begin,retry]:t.range_retries){
             if(retry.ready_at<=now)continue;
@@ -1803,15 +1897,74 @@ struct td_engine {
                         const uint64_t aligned=((cap_share+65535ULL)/65536ULL)*65536ULL;
                         request_window=std::min(request_window,std::min(aligned,span_cap));
                     }
+                    if(!t.loopback && ceiling>=16){
+                        // Guided Self-Scheduling (multi-wave work queue): reserve 2-3 waves
+                        // of unassigned chunks so fast warm keep-alive sockets immediately
+                        // pull fresh chunks cleanly (0% wasted wire bytes) instead of exiting
+                        // after Wave 1, while scaling min chunk floor by fanout so 16-64
+                        // thread high-RTT cloud drives never suffer stop-and-wait RTT loss.
+                        const uint64_t remaining=total>occupied.bytes()?(total-occupied.bytes()):0;
+                        const uint64_t fair_wave=remaining/std::max<uint32_t>(1u,ceiling);
+                        const uint32_t target_waves=ceiling>=64?3u:2u;
+                        const uint64_t min_wave_span=ceiling>=256
+                            ? (65536ULL)
+                            : (ceiling>=64 ? (131072ULL) : (262144ULL));
+                        const uint64_t wave_span=std::max<uint64_t>(min_wave_span,fair_wave/target_waves);
+                        const uint64_t aligned_wave=std::max<uint64_t>(min_wave_span,(wave_span/16384ULL)*16384ULL);
+                        request_window=std::min(request_window,aligned_wave);
+                    }
                 }
             }
         }
         PeerSpeeds tail_samples;
+        // Measure the discovery probe's real first-byte latency (already recorded
+        // before Wave 1 fans out) so fast direct links (e.g. 5G/CDN < 1.2s) open
+        // full ceiling immediately, while congested cross-border routes (>= 1.2s),
+        // proxy relays (t.has_proxy), or retry waves pace concurrent COLD handshakes
+        // without ever limiting warm keep-alive socket reuse.
+        const bool is_https_source=!t.sources.empty() && t.sources.front().is_http &&
+            t.sources.front().url.size()>=8 && lower(t.sources.front().url.substr(0,8))=="https://";
+        double probe_fb_sec=t.metrics.task_first_byte_microseconds
+            ? static_cast<double>(t.metrics.task_first_byte_microseconds)/1e6
+            : 0.0;
+        if(probe_fb_sec<=0.0){
+            for(const auto& req:t.requests){
+                if(req->headers_ready && req->headers_at!=Clock::time_point{}){
+                    probe_fb_sec=std::chrono::duration<double>(req->headers_at-req->started_at).count();
+                    break;
+                }
+            }
+        }
+        const bool congested_route=probe_fb_sec>=1.5;
+        const bool severe_retry_storm=t.range_retries.size()>=std::max<size_t>(32,ceiling/8) &&
+            t.metrics.finished_requests<64;
+        const bool pace_cold=is_https_source && ceiling>64 &&
+            (t.has_proxy || (congested_route && t.metrics.finished_requests<64) || severe_retry_storm);
+        const uint32_t cold_handshake_cap=!pace_cold
+            ? ceiling
+            : (t.has_proxy
+                ? std::clamp<uint32_t>(ceiling/8u,32u,48u)
+                : (probe_fb_sec>=2.0 || severe_retry_storm
+                    ? std::clamp<uint32_t>(ceiling/8u,48u,64u)
+                    : std::clamp<uint32_t>(ceiling/4u,64u,128u)));
+        uint32_t in_flight_handshakes=0;
+        uint32_t idle_warm_est=0;
+        if(pace_cold){
+            for(const auto& req:t.requests){
+                if(!req->network_done && !req->headers_ready)++in_flight_handshakes;
+            }
+            const uint32_t pool_est=std::min<uint32_t>(
+                std::min<uint32_t>(t.view.peak_active_requests,512u),
+                static_cast<uint32_t>(std::min<uint64_t>(t.metrics.finished_requests,512u)));
+            if(pool_est>active_net)idle_warm_est=pool_est-active_net;
+        }
         while(active_net<ceiling && t.requests.size()<max_in_flight){
+            if(pace_cold && idle_warm_est==0 && in_flight_handshakes>=cold_handshake_cap)break;
             auto gap=occupied.gap(total,request_window);
             if(!gap){
                 if(!t.tail_assist || !assist_tail(t,tail_samples))break;
                 ++active_net;
+                if(idle_warm_est>0)--idle_warm_est; else ++in_flight_handshakes;
                 continue;
             }
             if(auto retry=t.range_retries.lower_bound(gap->begin);retry!=t.range_retries.end()){
@@ -1827,6 +1980,7 @@ struct td_engine {
             auto before=t.requests.size();start(t,*gap);
             if(t.requests.size()==before)break;
             ++active_net;
+            if(idle_warm_est>0)--idle_warm_est; else ++in_flight_handshakes;
             occupied.add(gap->begin,gap->end);
         }
     }
@@ -1937,7 +2091,10 @@ struct td_engine {
                             1,std::chrono::duration_cast<std::chrono::milliseconds>(retry.ready_at-now).count())));
                     }
                     if(t->command.load() && !t->io.valid() && t->requests.empty())timeout=0;
-                    if(t->range_supported && !t->requests.empty())timeout=std::min(timeout,125L);
+                    if(t->range_supported && !t->requests.empty()){
+                        const bool fast_tail=!t->loopback && t->total>0 && t->metrics.finished_requests>=16 && t->requests.size()<=24;
+                        timeout=std::min(timeout,fast_tail?40L:125L);
+                    }
                     else if(!t->requests.empty())timeout=std::min(timeout,250L);
                     for(const auto& request:t->requests){
                         if(can_resume_write(*request))timeout=0;

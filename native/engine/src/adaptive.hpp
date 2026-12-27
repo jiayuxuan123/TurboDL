@@ -43,7 +43,7 @@ inline uint64_t range_span(uint64_t total, uint64_t remaining, uint32_t slots,
 // slow observations, but don't let a single short, buffered reply dominate.
 struct SourceEstimate {
     using Clock=std::chrono::steady_clock;
-    double bytes_per_second=0, startup_seconds=0;
+    double bytes_per_second=0, startup_seconds=0, warm_startup_seconds=0;
     Clock::time_point last_completed_at{};
     unsigned slow_samples=0, sustained_samples=0;
 
@@ -60,7 +60,7 @@ struct SourceEstimate {
         return now-since>=std::chrono::duration<double>(grace);
     }
 
-    void observe(double rate, double startup, Clock::time_point now, uint64_t bytes=0) {
+    void observe(double rate, double startup, Clock::time_point now, uint64_t bytes=0, bool reused=false) {
         if(now-last_completed_at>std::chrono::seconds(20)) *this={};
         last_completed_at=now;
         if(bytes>=512*1024){
@@ -69,6 +69,9 @@ struct SourceEstimate {
             sustained_samples=std::min(2u,sustained_samples+1);
         }
         startup_seconds=startup_seconds==0?startup:0.8*startup_seconds+0.2*startup;
+        if(reused){
+            warm_startup_seconds=warm_startup_seconds==0?startup:0.75*warm_startup_seconds+0.25*startup;
+        }
         if(bytes_per_second<=0){bytes_per_second=rate;return;}
         if(rate<bytes_per_second*0.25){
             if(++slow_samples<2)return;
