@@ -324,6 +324,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     time.sleep(.012 if self.path=='/sparse' and start==0 else .004)
         except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):pass
 
+class RangeFixtureServer(http.server.ThreadingHTTPServer):
+    # Apply the backlog on the first listen. Repeating listen after activation
+    # can leave Windows using the default five-entry queue during a burst.
+    request_queue_size = 128
+
 class EngineCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -333,7 +338,7 @@ class EngineCase(unittest.TestCase):
         while True:
             if self.next_port>8990:raise RuntimeError('local fixture port range exhausted')
             port=type(self).next_port;type(self).next_port+=1
-            try:self.server=http.server.ThreadingHTTPServer(('127.0.0.1',port),Fixture);break
+            try:self.server=RangeFixtureServer(('127.0.0.1',port),Fixture);break
             except OSError:continue
         self.server.daemon_threads=True
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
@@ -803,7 +808,6 @@ class NativeEngineTests(EngineCase):
     def test_large_ranges_fit_high_concurrency_in_the_android_buffer_budget(self):
         self.server.wide_payload = DATA * 40
         self.server.wide_ready = threading.Event()
-        self.server.socket.listen(128)
         engine = self.engine(connections=64, buffers=32*1024*1024)
         task = self.submit(engine, '/wide-range', connections=64, sha=False)
         done = self.until(engine, task, lambda snapshot: snapshot.state in (COMPLETED, FAILED), timeout=18)
@@ -1187,7 +1191,6 @@ class NativeEngineTests(EngineCase):
 
     def test_high_cap_shares_a_slow_final_range(self):
         self.server.wide_payload=DATA*16
-        self.server.socket.listen(64)
         engine=self.engine(connections=32,buffers=64*1024*1024)
         task=self.submit(engine,'/mixed-tail',connections=32,sha=False,read_timeout_ms=12000)
         done=self.until(engine,task,lambda snapshot:snapshot.state in (COMPLETED,FAILED),timeout=5.5)

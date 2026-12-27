@@ -63,6 +63,8 @@ async def trial(exe, mode, slots, size, tls):
         ctx.load_cert_chain(ca,key)
         async with await asyncio.start_server(serve,'127.0.0.1',0,backlog=1024,ssl=ctx if tls else None) as server:
             url = ('https' if tls else 'http') + '://127.0.0.1:%d/redirect' % server.sockets[0].getsockname()[1]
+            if not tls:
+                url = url.replace('/redirect','/data')
             begin = time.perf_counter()
             proc = await asyncio.create_subprocess_exec(exe,url,'-o',str(out),'--allow-loopback-fixture','--http-policy','http1',
                 '--ca-bundle',str(ca),'--connections',str(slots),'--window-bytes','16777216','--read-timeout-ms','10000',
@@ -76,7 +78,7 @@ async def trial(exe, mode, slots, size, tls):
             final=events[-1]
             ok=proc.returncode==0 and hashlib.sha256(data).digest()==hashlib.sha256(out.read_bytes()).digest()
             return dict(exe=exe,engine_sha256=hashlib.sha256((Path(exe).parent / ('turbodl_engine.dll' if sys.platform=='win32' else 'libturbodl_engine.so')).read_bytes()).hexdigest(),mode=mode,slots=slots,size=size,tls=tls,ok=ok,seconds=round(elapsed,3),
-                        new_connections=final.get('new_connections'),first_us=final.get('task_first_byte_us'),mib_s=round(size/1048576/elapsed,2) if ok else None,peak=peak,requests=len(calls),
+                        new_connections=final.get('new_connections'),first_us=final.get('task_first_byte_us'),mib_s=round(size/1048576/elapsed,2) if ok else None,peak=peak,peak_requests=final.get('peak_active_requests'),peak_connections=final.get('peak_connections'),requests=len(calls),
                         err=final['error_code'],bytes=final['wire_bytes'],tails=final.get('tail_handoffs'),
                         progress=[(e['elapsed_ms'],e['downloaded_bytes'],e['active_requests']) for e in events])
 async def main():
@@ -91,7 +93,7 @@ async def main():
             for case in args.cases:
                 mode,c,m=case.split(':')
                 for exe in (args.exe[::-1] if r%2 else args.exe):
-                    result=await trial(exe,mode,int(c),int(float(m)*1048576),True)
+                    result=await trial(exe,mode.removeprefix('http-'),int(c),int(float(m)*1048576),not mode.startswith('http-'))
                     print(json.dumps(result),file=log,flush=True)
                     print(case,exe,result['ok'],result['seconds'],result['peak'],result['requests'],result['err'],flush=True)
 

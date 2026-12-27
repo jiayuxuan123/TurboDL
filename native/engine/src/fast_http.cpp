@@ -975,7 +975,7 @@ struct FastHttpSession::Impl {
                     // while shards are still ramping up Wave-1 connections.
                     if (ceiling >= 32 && lim >= 16ULL * 1024 * 1024 && !(cfg.auto_concurrency || cfg.slow_start)) {
                         const uint64_t fair = (lim + ceiling - 1) / ceiling;
-                        const uint64_t equal_share = fair < 256 * 1024 ? fair : ((fair + 4095ULL) & ~4095ULL);
+                        const uint64_t equal_share = (ceiling >= 128 || fair < 1024 * 1024) ? fair : ((fair + 4095ULL) & ~4095ULL);
                         req_window = std::max(req_window, std::min(equal_share, span_cap));
                     }
                     const uint32_t max_c = std::min(cfg.connections, cfg.host_limit);
@@ -1777,7 +1777,15 @@ struct FastHttpSession::Impl {
         // sockets can finish and be reused before opening hundreds more.
         // A slow source can still reach the configured ceiling.
         bool refill_pending = false;
+#ifdef _WIN32
+        Clock::time_point next_dial{};
+#endif
         auto spawn_work = [&]() {
+#ifdef _WIN32
+            // WSAPoll can return immediately on writable sockets. Pace cold
+            // batches independently while continuing to drain live sockets.
+            if (Clock::now() < next_dial) return;
+#endif
             refill_pending = false;
             unsigned cold = 0;
             while (!should_stop()) {
@@ -1819,7 +1827,15 @@ struct FastHttpSession::Impl {
                 }
                 if (!c->reused_conn) ++cold;
                 push_conn(std::move(c));
-                if (cur_ceiling >= 32 && cold >= 8) {
+#ifdef _WIN32
+                const unsigned batch = cur_ceiling <= 64 ? 2u : 16u;
+#else
+                constexpr unsigned batch = 8;
+#endif
+                if (cur_ceiling >= 32 && cold >= batch) {
+#ifdef _WIN32
+                    next_dial = Clock::now() + std::chrono::milliseconds(cur_ceiling <= 64 ? 5 : 1);
+#endif
                     refill_pending = true;
                     break;
                 }

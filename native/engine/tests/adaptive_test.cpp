@@ -33,9 +33,13 @@ int main(){
     CHECK(td::discovery_span(512,8192,total)==8192);
     // Remaining bytes after discovery span divide cleanly across idle peers in one wave
     CHECK(td::next_span(16*mib,64*1024,8,1,nullptr,now)*7 >= 16*mib-64*1024);
-    // 64 MiB with 512 slots must still fill all 511 idle peers instead of rounding up to 192 KiB
-    const auto span512 = td::next_span(64*mib,64*1024,512,1,nullptr,now);
-    CHECK(span512*511 >= 64*mib-64*1024 && span512*510 < 64*mib-64*1024);
+    // 64/150/169/300 MiB with 512 slots must fill all 511 idle peers instead of rounding away slots
+    for (const uint64_t sz : {64*mib, 150*mib, 169*mib, 300*mib, 513*mib, 1025*mib}) {
+        const auto known=td::discovery_span_for_size(sz,512,16*mib,sz);
+        CHECK(known*512>=sz && known*511<sz);
+        const auto span512 = td::next_span(sz,64*1024,512,1,nullptr,now);
+        CHECK(span512*511 >= sz-64*1024 && span512*510 < sz-64*1024);
+    }
     CHECK(td::next_span(total,0,8,3,&path,now+31s)<32*mib);
     CHECK(td::next_span(total,0,8,3,&path,now+51s)==32*mib);
     // YG-2.8.14-020: dynamic split must honor caller's max_span_limit (1..64 MiB)

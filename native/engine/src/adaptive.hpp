@@ -18,11 +18,11 @@ inline uint64_t range_span(uint64_t total, uint64_t remaining, uint32_t slots,
         ? slots
         : (idle ? idle : slots);
     auto fair = (remaining + workers - 1) / workers;
-    // Align spans >256 KiB to 4 KiB filesystem pages so initial parallel Range
-    // writes never trigger unaligned sub-page read-modify-write on ext4/NTFS,
-    // while keeping tight <256 KiB high-concurrency divisions exact.
-    auto align_page = [](uint64_t v) noexcept -> uint64_t {
-        return v > 262144ULL ? ((v + 4095ULL) & ~4095ULL) : v;
+    // Align large spans (>= 1 MiB) to 4 KiB filesystem pages so parallel Range
+    // writes avoid sub-page RMW on ext4/NTFS, while keeping sub-MiB high-fanout
+    // divisions exact so all 512 slots stay filled instead of rounding away peers.
+    auto align_page = [slots](uint64_t v) noexcept -> uint64_t {
+        return slots < 128 && v >= 1048576ULL ? ((v + 4095ULL) & ~4095ULL) : v;
     };
     if (total < 16 * 1024 * 1024) {
         const auto div = (remaining > (total * 3) / 4) ? slots : workers;
@@ -30,8 +30,9 @@ inline uint64_t range_span(uint64_t total, uint64_t remaining, uint32_t slots,
     }
     if (bytes_per_second <= 0)
         return std::clamp(align_page(fair), min_span, max_span);
-    // Amortize startup without tripling the range on a noisy 24 -> 25 ms sample.
-    const double seconds = std::clamp(16.0 * startup_seconds, 1.25, 12.0);
+    // Keep ranges agile across WAN/cloud-drive links (matching v0.7.1) without
+    // locking multi-second chunks on single sockets or cliff-jumping at 25 ms.
+    const double seconds = std::clamp(8.0 * startup_seconds, 1.25, 3.5);
     const auto target = static_cast<uint64_t>(std::min<double>(max_span, bytes_per_second * seconds));
     // No request storm when very slow peers share a constrained link.
     const auto span = std::min(std::max<uint64_t>(target, std::min<uint64_t>(512 * 1024, max_span)), fair);
@@ -94,6 +95,10 @@ inline uint64_t discovery_span(uint32_t connections,uint64_t window,uint64_t unl
 // avoiding a burst of empty sub-megabyte connections on local/fast links.
 inline uint64_t discovery_span_for_size(uint64_t total,uint32_t connections,uint64_t window,uint64_t unlimited){
     if(connections<=1||total==0)return unlimited;
+    // Explicit high fan-out must not collapse to 16 peers for a 32 MiB
+    // object just because the caller supplied the exact length.
+    if(connections>=128 && total>=16ULL*1024*1024)
+        return std::min(window,std::max<uint64_t>(65536,(total+connections-1)/connections));
     constexpr uint64_t min_chunk=2ULL*1024ULL*1024ULL;
     const uint32_t useful=static_cast<uint32_t>(std::min<uint64_t>(
         connections,std::max<uint64_t>(1,(total+min_chunk-1)/min_chunk)));

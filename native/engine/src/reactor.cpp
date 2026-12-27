@@ -34,7 +34,7 @@
 #endif
 
 #ifndef TD_ENGINE_VERSION
-#define TD_ENGINE_VERSION "0.8.2"
+#define TD_ENGINE_VERSION "0.8.3-beta.1"
 #endif
 namespace {
 using Clock=std::chrono::steady_clock;
@@ -197,10 +197,6 @@ struct Task {
     td::AdaptiveSlots adaptive;
     std::optional<td::ed2k::Ed2kFileLink> ed2k;
     Clock::time_point last_progress_emit{};
-    uint32_t tls_slots=32;
-    uint64_t tls_completed=0;
-    Clock::time_point next_tail_scan{};
-    Clock::time_point grow_tls_at{};
     uint32_t rejected_ranges=0;
     std::map<uint64_t,uint32_t> throttled_reclaims;
     uint32_t total_throttled_reclaims=0;
@@ -331,7 +327,7 @@ struct td_engine {
         journal=std::make_unique<td::Journal>(directory/"checkpoints.sqlite3");
         multi=curl_multi_init();if(!multi)throw std::runtime_error("HTTP loop initialization failed");
         curl_multi_setopt(multi,CURLMOPT_MAX_TOTAL_CONNECTIONS,static_cast<long>(o.max_total_connections));
-        curl_multi_setopt(multi,CURLMOPT_MAXCONNECTS,std::clamp<long>(static_cast<long>(o.max_total_connections),64L,512L));
+        curl_multi_setopt(multi,CURLMOPT_MAXCONNECTS,std::min<long>(static_cast<long>(o.max_total_connections),64L));
         domain_id=td::process_resources().join(o.max_total_connections,o.buffer_budget_bytes,o.struct_size>=sizeof(o)?o.global_speed_limit_bytes_per_second:0,o.max_active_tasks,[this]{curl_multi_wakeup(multi);});
         try{reactor=std::thread([this]{run();});}catch(...){td::process_resources().leave(domain_id);curl_multi_cleanup(multi);throw;}
     }
@@ -615,10 +611,6 @@ struct td_engine {
         t.next_adaptive_check={};
         t.preallocated=false;
         t.speeds.clear();
-        t.tls_slots=32;
-        t.tls_completed=t.metrics.finished_requests;
-        t.grow_tls_at={};
-        t.next_tail_scan={};
         t.rejected_ranges=0;
         t.stale_reuse_retried.clear();
         t.stream_hash.reset();
@@ -842,16 +834,23 @@ struct td_engine {
     static int progress_cb(void* user,curl_off_t,curl_off_t,curl_off_t,curl_off_t){return static_cast<Request*>(user)->task->command.load()!=0;}
     void start(Task& t,td::Range range){
         const auto budget=td::process_resources().buffer_ceiling();
-        constexpr auto minimum=td::ResourceDomain::request_buffer_bytes;
-        if(budget<minimum)return;
+        constexpr auto legacy_minimum=td::ResourceDomain::request_buffer_bytes;
+        if(budget<legacy_minimum)return;
         const auto slots=t.sources.size()==1?std::min(t.connections,t.host_limit):t.connections;
-        const auto request_budget=std::max(minimum,budget/slots);
+        // High fan-out on tighter budgets (e.g. 256/512 connections under 16-32 MiB)
+        // steps down to 16 KiB ping-pong blocks (48 KiB total reservation) so buffer
+        // accounting never silently caps concurrency at 204 or 409, while low-slot tasks
+        // retain the strict 80 KiB legacy contract.
+        const uint64_t per_slot_budget=budget/std::max<uint32_t>(1u,slots);
+        const uint64_t floor_cap=(slots>=128 && per_slot_budget<legacy_minimum)?16384ULL:32768ULL;
+        const uint64_t minimum=(floor_cap<32768ULL)?(floor_cap*2+16384ULL):legacy_minimum;
+        const auto request_budget=std::max(minimum,per_slot_budget);
         const bool large_low_slot=slots<=4 && (t.total<0 || t.total>64LL*1024*1024);
-        const uint64_t tier_cap=large_low_slot?(512ULL*1024):slots<=64?(256ULL*1024):(128ULL*1024);
+        const uint64_t tier_cap=large_low_slot?(512ULL*1024):slots<=16?(256ULL*1024):slots<=64?(128ULL*1024):(64ULL*1024);
         const uint64_t budget_cap=(request_budget-16384)/2;
-        const uint64_t range_cap=std::max<uint64_t>(32768ULL,(range.end-range.begin)/2);
+        const uint64_t range_cap=std::max<uint64_t>(floor_cap,(range.end-range.begin)/2);
         const uint64_t raw_cap=std::min({tier_cap,budget_cap,range_cap,static_cast<uint64_t>(td::max_block_bytes)});
-        uint64_t capacity=32768ULL;
+        uint64_t capacity=floor_cap;
         const uint64_t max_cap=large_low_slot?524288ULL:262144ULL;
         while(capacity*2<=raw_cap && capacity<max_cap)capacity*=2;
         const auto payload_bytes=std::max(minimum,capacity*2+16384);
@@ -902,7 +901,7 @@ struct td_engine {
         if(eff_http==0 && t.connections>1 && r.http)eff_http=1;
         if(eff_http==1)set(CURLOPT_HTTP_VERSION,static_cast<long>(CURL_HTTP_VERSION_1_1));else if(eff_http==2)set(CURLOPT_HTTP_VERSION,static_cast<long>(CURL_HTTP_VERSION_2TLS));else if(eff_http==3)set(CURLOPT_HTTP_VERSION,static_cast<long>(CURL_HTTP_VERSION_3));
         set(CURLOPT_CONNECTTIMEOUT_MS,static_cast<long>(t.connect_ms));set(CURLOPT_LOW_SPEED_LIMIT,1L);set(CURLOPT_LOW_SPEED_TIME,static_cast<long>((t.read_ms+999)/1000));
-        const long curl_buf=slots==1?524288L:slots<=4?262144L:slots<=64?65536L:32768L;
+        const long curl_buf=slots==1?524288L:slots<=4?262144L:slots<=16?65536L:slots<=64?32768L:16384L;
         set(CURLOPT_BUFFERSIZE,std::min<long>(static_cast<long>(capacity),curl_buf));
         set(CURLOPT_TCP_NODELAY,1L);set(CURLOPT_TCP_KEEPALIVE,1L);set(CURLOPT_DNS_CACHE_TIMEOUT,120L);
         set(CURLOPT_HEADERFUNCTION,&header_cb);set(CURLOPT_HEADERDATA,&r);set(CURLOPT_WRITEFUNCTION,&write_cb);set(CURLOPT_WRITEDATA,&r);set(CURLOPT_XFERINFOFUNCTION,&progress_cb);set(CURLOPT_XFERINFODATA,&r);set(CURLOPT_NOPROGRESS,0L);set(CURLOPT_PRIVATE,&r);
@@ -1153,10 +1152,6 @@ struct td_engine {
         t.adaptive_cached_ceiling=0;
         t.next_adaptive_check={};
         t.speeds.clear();
-        t.tls_slots=32;
-        t.tls_completed=t.metrics.finished_requests;
-        t.grow_tls_at={};
-        t.next_tail_scan={};
         t.rejected_ranges=0;
         t.stale_reuse_retried.clear();
         const bool resumable=t.range_supported && !t.whole_file && (!t.expected.empty() || !t.etag.empty());
@@ -1262,29 +1257,26 @@ struct td_engine {
                 ++all_stalled_count;
             }
             // Per-connection throttled straggler replacement: catch severe single-socket
-            // crawls (including 1-3 remaining tail sockets) without thrashing healthy or
-            // write-backpressured links.
-            // At very high fan-out, CDN/TLS fairness produces temporarily
-            // slower but healthy peers. Reconnecting them burns handshakes
-            // and retry budget. Let tail assistance take over once fast peers
-            // actually free their slots.
-            const bool high_fanout=std::min(t.connections,t.host_limit)>=128 && t.requests.size()>8;
-            if(!backpressured && !high_fanout && t.tail_assist && t.sources.size()==1 && slow.body_bytes>=4096){
+            // crawls (including high-fanout 128-512 cloud-drive stragglers) without
+            // thrashing healthy waves or write-backpressured links.
+            if(!backpressured && probes_left && t.tail_assist && t.sources.size()==1 && slow.body_bytes>=4096){
                 const auto active_elapsed=now>slow.first_byte_at+slow.paused_total?(now-slow.first_byte_at-slow.paused_total):Clock::duration::zero();
                 const double age=std::chrono::duration<double>(active_elapsed).count();
-                if(age>=1.0){
+                const uint32_t fanout=std::min(t.connections,t.host_limit);
+                const double min_age=fanout>=128?2.0:1.0;
+                if(age>=min_age){
                     const double slow_bps=effective_bps(slow,now);
                     const auto [fast_bps,ref_startup]=peer_speed(samples,t,slow.source_identity,now);
                     const double crawl_ceiling=std::clamp(fast_bps*0.05,64.0*1024.0,256.0*1024.0);
                     if(fast_bps>=256.0*1024.0 && slow_bps<crawl_ceiling && slow_bps<fast_bps*0.12){
-                        slow.forbid_reuse=true;
-                        curl_easy_setopt(slow.easy,CURLOPT_FORBID_REUSE,1L);
                         const uint64_t remaining=slow.assigned.end-slow.cursor;
                         const double eta=static_cast<double>(remaining)/std::max(1.0,slow_bps);
                         const double startup=std::max(0.05,ref_startup);
                         if(eta>=std::max(1.2,startup*4.0) && t.total_throttled_reclaims<max_task_throttled){
                             auto& reclaims=t.throttled_reclaims[slow.cursor];
                             if(reclaims<2){
+                                slow.forbid_reuse=true;
+                                --probes_left;
                                 ++reclaims;
                                 ++t.total_throttled_reclaims;
                                 t.fresh_connect_offsets.insert(slow.cursor);
@@ -1814,51 +1806,11 @@ struct td_engine {
                 }
             }
         }
-        // Cold HTTPS handshakes stall when dozens or hundreds launch on tick 0.
-        // Refill warm slots immediately and expand in waves: for small/medium
-        // payloads only grow when existing warm slots cannot drain quickly; for
-        // large payloads ramp smoothly to full ceiling within ~0.5s.
-        uint32_t admission=ceiling;
-        if(ceiling>=32 && t.sources.size()==1 && t.http_version<=1 &&
-           t.sources.front().cached_origin.starts_with("https://") &&
-           t.total>0 && t.dynamic_split && !t.auto_concurrency && !t.slow_start){
-            const bool small_ranges=static_cast<uint64_t>(t.total)<=uint64_t(ceiling)*512*1024;
-            if(t.grow_tls_at==Clock::time_point{}){
-                t.tls_slots=std::min(ceiling,ceiling>=64?32u:16u);
-                t.tls_completed=t.metrics.finished_requests;
-                t.grow_tls_at=now+std::chrono::milliseconds(small_ranges?150:120);
-            }
-            if(now>=t.grow_tls_at && t.tls_slots<ceiling){
-                const auto completed=t.metrics.finished_requests-t.tls_completed;
-                t.tls_completed=t.metrics.finished_requests;
-                if(small_ranges){
-                    if(completed<std::max<uint32_t>(1u,t.tls_slots/4)){
-                        const uint32_t step=t.tls_slots>=128?64u:32u;
-                        t.tls_slots=std::min(ceiling,t.tls_slots+step);
-                    }
-                    t.grow_tls_at=now+std::chrono::milliseconds(150);
-                }else{
-                    t.tls_slots=std::min(ceiling,t.tls_slots+std::max<uint32_t>(32u,t.tls_slots));
-                    t.grow_tls_at=now+std::chrono::milliseconds(120);
-                }
-            }
-            admission=std::min(ceiling,t.tls_slots);
-            if(small_ranges){
-                // Do not keep dividing the remainder by all the unstarted
-                // slots on every refill. Keep the original fair share.
-                const auto share=(static_cast<uint64_t>(t.total)+ceiling-1)/ceiling;
-                request_window=std::max(request_window,std::min(share,t.window));
-            }
-        }
         PeerSpeeds tail_samples;
-        while(active_net<admission && t.requests.size()<max_in_flight){
+        while(active_net<ceiling && t.requests.size()<max_in_flight){
             auto gap=occupied.gap(total,request_window);
             if(!gap){
-                if(!t.tail_assist || now<t.next_tail_scan)break;
-                if(!assist_tail(t,tail_samples)){
-                    if(active_net>=64)t.next_tail_scan=now+std::chrono::milliseconds(40);
-                    break;
-                }
+                if(!t.tail_assist || !assist_tail(t,tail_samples))break;
                 ++active_net;
                 continue;
             }
