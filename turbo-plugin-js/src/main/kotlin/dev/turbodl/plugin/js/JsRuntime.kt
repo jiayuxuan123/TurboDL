@@ -611,7 +611,9 @@ internal data class JsSealReport(
 ) {
     data class Declared(val kind: String, val handle: Any?)
 
-    val abiCompatible: Boolean get() = abiMajor == JsAbi.ABI_MAJOR.toLong() && requiredAbiMajor == JsAbi.ABI_MAJOR.toLong()
+    val abiCompatible: Boolean
+        get() = JsAbi.SUPPORTED_ABI_MAJORS.any { it.toLong() == abiMajor } &&
+            JsAbi.SUPPORTED_ABI_MAJORS.any { it.toLong() == requiredAbiMajor }
 
     val declaresDestroy: Boolean get() = destroyCallbackId != null
 

@@ -56,6 +56,7 @@ data class JsPluginConfig(
     val maxStorageBytes: Long = 4L * 1024 * 1024,
     val httpTimeoutMillis: Long = 30_000,
     val followRedirects: Boolean = false,
+    val allowPrivateAddresses: Boolean = false,
     val sandboxRoot: File? = null,
     val allowedEnvVars: Set<String> = emptySet(),
     val allowExternalDestination: Boolean = false,
@@ -132,6 +133,21 @@ enum class JsCapability(val jsName: String) {
      * 且授权项要出现在安装确认界面上。
      */
     SECRETS("secrets"),
+
+    /** `host.account` — 插件隔离的多账号加密凭证仓（默认不授予，按插件显式分项授权）。 */
+    ACCOUNT("account"),
+
+    /** 受限下载后文件整理/校验指令（默认不授予，仅限用户授权下载目录）。 */
+    FS("fs"),
+
+    /** 受控内置 WebView 油猴脚本注入（默认不授予，受顶部总开关管控）。 */
+    WEBVIEW("webview"),
+
+    /** 声明式 YunUI RenderIR 面板贡献（默认不授予）。 */
+    UI("ui"),
+
+    /** 低频引擎组件/策略层钩子（默认不授予，绝不进入字节热路径）。 */
+    STRATEGY("strategy"),
     ;
 
     companion object {

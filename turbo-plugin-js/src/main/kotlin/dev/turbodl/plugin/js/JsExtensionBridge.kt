@@ -7,9 +7,24 @@ import dev.turbodl.plugin.runtime.ext.ExtensionPoints
 import dev.turbodl.plugin.runtime.ext.FileHandler
 import dev.turbodl.plugin.runtime.ext.HandledFile
 import dev.turbodl.plugin.runtime.ext.LinkParser
+import dev.turbodl.plugin.runtime.ext.PostProcessContext
+import dev.turbodl.plugin.runtime.ext.PostProcessDirective
+import dev.turbodl.plugin.runtime.ext.PostProcessLayer
 import dev.turbodl.plugin.runtime.ext.ProtocolClaim
+import dev.turbodl.plugin.runtime.ext.ProviderAdapter
+import dev.turbodl.plugin.runtime.ext.ProviderDescriptor
+import dev.turbodl.plugin.runtime.ext.RequestLayer
+import dev.turbodl.plugin.runtime.ext.RequestLayerContext
+import dev.turbodl.plugin.runtime.ext.RequestLayerResult
+import dev.turbodl.plugin.runtime.ext.ResolverLayer
+import dev.turbodl.plugin.runtime.ext.ResolverRefreshContext
+import dev.turbodl.plugin.runtime.ext.StrategyContext
+import dev.turbodl.plugin.runtime.ext.StrategyDirective
+import dev.turbodl.plugin.runtime.ext.StrategyLayer
 import dev.turbodl.plugin.runtime.ext.TaskPostHook
 import dev.turbodl.plugin.runtime.ext.TaskPreHook
+import dev.turbodl.plugin.runtime.ext.UiPanelContribution
+import dev.turbodl.plugin.runtime.ext.WebViewScriptContribution
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -69,6 +84,7 @@ internal class JsExtensionBridge(
      * scripts; null keeps the [DEFAULT_PRIORITY] convention value.
      */
     private val loaderDefaultPriority: Int? = null,
+    private val grantedPermissions: Set<JsCapability> = JsCapability.defaultGrant(),
 ) {
 
     /** One registration the script made, plus the flag that makes teardown per-registration. */
@@ -109,6 +125,30 @@ internal class JsExtensionBridge(
             // 见 abi.js 的 registerProtocol）。释放一个不存在的回调 id 是 no-op，因此 unload 路径无需特例。
             "protocol" -> context.registerExtension(ExtensionPoints.PROTOCOL_HANDLER, protocolClaimFor(reg, options), priority)
             "fileHandler" -> context.registerExtension(ExtensionPoints.FILE_HANDLER, fileHandlerFor(reg, options), priority)
+            "resolverLayer" -> context.registerExtension(ExtensionPoints.RESOLVER_LAYER, resolverLayerFor(reg, options), priority)
+            "requestLayer" -> {
+                requireGrant(JsCapability.STRATEGY, "registerRequestLayer")
+                context.registerExtension(ExtensionPoints.REQUEST_LAYER, requestLayerFor(reg, options), priority)
+            }
+            "strategyLayer" -> {
+                requireGrant(JsCapability.STRATEGY, "registerStrategyLayer")
+                context.registerExtension(ExtensionPoints.STRATEGY_LAYER, strategyLayerFor(reg, options), priority)
+            }
+            "postProcessLayer" -> {
+                if (JsCapability.STRATEGY !in grantedPermissions && JsCapability.FS !in grantedPermissions) {
+                    throw JsPermissionException("registerPostProcessLayer requires 'strategy' or 'fs' capability")
+                }
+                context.registerExtension(ExtensionPoints.POST_PROCESS_LAYER, postProcessLayerFor(reg, options), priority)
+            }
+            "cloudProvider" -> context.registerExtension(ExtensionPoints.PROVIDER_ADAPTER, providerAdapterFor(reg, options), priority)
+            "webViewScript" -> {
+                requireGrant(JsCapability.WEBVIEW, "registerWebViewScript")
+                context.registerExtension(ExtensionPoints.WEBVIEW_SCRIPT, webViewScriptFor(reg, options), priority)
+            }
+            "uiPanel" -> {
+                requireGrant(JsCapability.UI, "registerUiPanel")
+                context.registerExtension(ExtensionPoints.UI_PANEL, uiPanelFor(reg, options), priority)
+            }
             "backend" -> throw JsAbi.AbiException(
                 JsAbi.Code.UNSUPPORTED,
                 "JS plugins may not register a DownloadBackend: the byte/chunk plane stays in Kotlin " +
@@ -120,7 +160,7 @@ internal class JsExtensionBridge(
             )
             else -> throw JsAbi.AbiException(
                 JsAbi.Code.VALIDATION,
-                "unknown registration kind '$kind' (parser | preHook | postHook | fileHandler | protocol | event)",
+                "unknown registration kind '$kind'",
             )
         }
         byHandle[reg.handle] = reg
@@ -329,6 +369,275 @@ internal class JsExtensionBridge(
     }
 
     // ------------------------------------------------------------ protocol claim
+
+    private fun requireGrant(capability: JsCapability, api: String) {
+        if (capability !in grantedPermissions) {
+            throw JsPermissionException("$api requires '${capability.jsName}' capability")
+        }
+    }
+
+    private fun stringListOption(options: Map<*, *>, key: String): List<String> =
+        (options[key] as? List<*>)?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }.orEmpty()
+
+    private fun resolverLayerFor(reg: Registration, options: Map<*, *>): ResolverLayer {
+        val patterns = stringListOption(options, "matchPatterns")
+        return object : ResolverLayer {
+            override val matchPatterns: List<String> get() = patterns
+            override fun resolve(rawInput: String): List<DownloadRequest>? {
+                if (!reg.active.get()) return null
+                return when (val r = call("resolve", reg, mapOf("op" to "resolve", "input" to rawInput))) {
+                    is CallFailure -> { context.log("resolverLayer #${reg.handle} failed: ${r.message}"); null }
+                    is CallSuccess -> runCatching { toRequests(r.value, reg) }.getOrNull()
+                }
+            }
+            override fun resolveBatch(rawInputs: List<String>): Map<String, List<DownloadRequest>> {
+                if (!reg.active.get() || rawInputs.isEmpty()) return emptyMap()
+                val r = call("resolveBatch", reg, mapOf("op" to "resolveBatch", "inputs" to rawInputs))
+                if (r is CallSuccess && r.value != null) {
+                    val v = r.value
+                    if (v is Map<*, *>) {
+                        val out = LinkedHashMap<String, List<DownloadRequest>>()
+                        for ((k, rawVal) in v) {
+                            val key = k?.toString() ?: continue
+                            val reqs = runCatching { toRequests(rawVal, reg) }.getOrNull().orEmpty()
+                            if (reqs.isNotEmpty()) out[key] = reqs
+                        }
+                        return out
+                    } else if (v is List<*>) {
+                        val parsed = runCatching { toRequests(v, reg) }.getOrNull()
+                        if (parsed != null && parsed.size == rawInputs.size) {
+                            return rawInputs.indices.associate { idx -> rawInputs[idx] to listOf(parsed[idx]) }
+                        }
+                    }
+                }
+                val fallback = LinkedHashMap<String, List<DownloadRequest>>()
+                for (inp in rawInputs) {
+                    val one = resolve(inp)
+                    if (!one.isNullOrEmpty()) fallback[inp] = one
+                }
+                return fallback
+            }
+            override fun refreshUrl(ctx: ResolverRefreshContext): DownloadRequest? {
+                if (!reg.active.get()) return null
+                val payload = mapOf(
+                    "op" to "refreshUrl",
+                    "ctx" to mapOf(
+                        "url" to ctx.url, "stableKey" to ctx.stableKey, "representationId" to ctx.representationId,
+                        "headers" to ctx.headers, "tags" to ctx.tags, "httpStatus" to ctx.httpStatus.toLong(),
+                        "accountId" to ctx.accountId,
+                    ),
+                )
+                return when (val r = call("refreshUrl", reg, payload)) {
+                    is CallFailure -> { context.log("resolverLayer.refreshUrl #${reg.handle} failed: ${r.message}"); null }
+                    is CallSuccess -> if (r.value == null) null else runCatching {
+                        JsRequests.fromMap(r.value, sandbox, "refreshUrl #${reg.handle}")
+                    }.getOrNull()
+                }
+            }
+        }
+    }
+
+    private fun requestLayerFor(reg: Registration, options: Map<*, *>): RequestLayer {
+        val domains = stringListOption(options, "matchDomains")
+        return object : RequestLayer {
+            override val matchDomains: List<String> get() = domains
+            override fun beforeRequest(ctx: RequestLayerContext): RequestLayerResult? {
+                if (!reg.active.get()) return null
+                val payload = mapOf(
+                    "url" to ctx.url, "method" to ctx.method, "headers" to ctx.headers,
+                    "tags" to ctx.tags, "attempt" to ctx.attempt.toLong(),
+                )
+                val r = call("beforeRequest", reg, payload)
+                if (r !is CallSuccess || r.value == null) return null
+                val m = r.value as? Map<*, *> ?: return null
+                val hdrs = runCatching { JsValueCodec.asStringMap(m["headers"], "requestLayer.headers") }.getOrNull()
+                return RequestLayerResult(
+                    url = (m["url"] as? String)?.takeIf { it.isNotBlank() },
+                    headers = hdrs?.takeIf { it.isNotEmpty() },
+                    forceHttp1 = m["forceHttp1"] as? Boolean,
+                    proxyTag = (m["proxyTag"] as? String)?.takeIf { it.isNotBlank() },
+                )
+            }
+        }
+    }
+
+    private fun strategyLayerFor(reg: Registration, options: Map<*, *>): StrategyLayer {
+        val domains = stringListOption(options, "matchDomains")
+        return object : StrategyLayer {
+            override val matchDomains: List<String> get() = domains
+            override fun evaluate(ctx: StrategyContext): StrategyDirective? {
+                if (!reg.active.get()) return null
+                val payload = mapOf(
+                    "taskId" to ctx.taskId, "url" to ctx.url, "host" to ctx.host, "phase" to ctx.phase.wireName,
+                    "totalBytes" to ctx.totalBytes, "downloadedBytes" to ctx.downloadedBytes,
+                    "speedBytesPerSec" to ctx.speedBytesPerSec, "activeConnections" to ctx.activeConnections.toLong(),
+                    "configuredConnections" to ctx.configuredConnections.toLong(), "httpStatus" to ctx.httpStatus.toLong(),
+                    "errorCode" to ctx.errorCode, "tags" to ctx.tags,
+                )
+                val r = call("strategy", reg, payload)
+                if (r !is CallSuccess || r.value == null) return null
+                val m = r.value as? Map<*, *> ?: return null
+                fun finiteInt(key: String, min: Int, max: Int): Int? {
+                    val d = (m[key] as? Number)?.toDouble() ?: return null
+                    if (!d.isFinite() || d < min || d > max) return null
+                    return d.toInt()
+                }
+                fun finiteLong(key: String, min: Long, max: Long): Long? {
+                    val d = (m[key] as? Number)?.toDouble() ?: return null
+                    if (!d.isFinite() || d < min.toDouble() || d > max.toDouble()) return null
+                    return d.toLong()
+                }
+                return StrategyDirective(
+                    maxConnections = finiteInt("maxConnections", 1, 512),
+                    chunkSizeBytes = finiteLong("chunkSizeBytes", 8192L, 67_108_864L),
+                    forceHttp1 = m["forceHttp1"] as? Boolean,
+                    tailReclaimMs = finiteInt("tailReclaimMs", 100, 60_000),
+                    retryDelayMs = finiteInt("retryDelayMs", 0, 300_000),
+                    speedLimitBytesPerSec = finiteLong("speedLimitBytesPerSec", 0L, Long.MAX_VALUE / 2),
+                    switchMirrorIndex = finiteInt("switchMirrorIndex", 0, 1024),
+                    downgradeSingleConn = m["downgradeSingleConn"] as? Boolean,
+                )
+            }
+        }
+    }
+
+    private fun postProcessLayerFor(reg: Registration, options: Map<*, *>): PostProcessLayer {
+        val exts = stringListOption(options, "matchExtensions").map { it.lowercase() }
+        return object : PostProcessLayer {
+            override val matchExtensions: List<String> get() = exts
+            override fun afterDownload(ctx: PostProcessContext): PostProcessDirective? {
+                if (!reg.active.get()) return null
+                val payload = mapOf(
+                    "taskId" to ctx.taskId, "filePath" to ctx.filePath, "fileName" to ctx.fileName,
+                    "totalBytes" to ctx.totalBytes, "url" to ctx.url, "sha256" to ctx.sha256, "tags" to ctx.tags,
+                )
+                val r = call("postProcess", reg, payload)
+                if (r !is CallSuccess || r.value == null) return null
+                val m = r.value as? Map<*, *> ?: return null
+                val renameTo = (m["renameTo"] as? String)?.trim()?.takeIf { isSafeSingleFileName(it) }
+                val moveDir = (m["moveToRelativeDir"] as? String)?.trim()?.takeIf { isSafeRelativeDir(it) }
+                val sha = (m["expectedSha256"] as? String)?.trim()?.takeIf {
+                    it.length == 64 && it.all { ch -> ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F' }
+                }?.lowercase()
+                return PostProcessDirective(
+                    renameTo = renameTo,
+                    moveToRelativeDir = moveDir,
+                    expectedSha256 = sha,
+                    notifyTitle = (m["notifyTitle"] as? String)?.take(120),
+                    notifyMessage = (m["notifyMessage"] as? String)?.take(300),
+                    metadata = runCatching { JsValueCodec.asStringMap(m["metadata"], "postProcess.metadata") }.getOrDefault(emptyMap()),
+                )
+            }
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun providerAdapterFor(reg: Registration, options: Map<*, *>): ProviderAdapter {
+        val rawId = (options["id"] as? String)?.trim().orEmpty()
+        val rawName = (options["name"] as? String)?.trim().orEmpty()
+        if (rawId.isEmpty() || rawName.isEmpty()) {
+            throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "cloudProvider requires non-empty id and name")
+        }
+        val loginSpecRaw = options["loginSpec"] as? Map<*, *> ?: emptyMap<String, Any?>()
+        val loginSpec = buildMap<String, Any?> { for ((k, v) in loginSpecRaw) if (k != null) put(k.toString(), v) }
+        val desc = ProviderDescriptor(
+            id = rawId,
+            name = rawName,
+            icon = (options["icon"] as? String)?.trim().orEmpty(),
+            matchPatterns = stringListOption(options, "matchPatterns"),
+            capabilities = stringListOption(options, "capabilities").map { it.lowercase() }.toSet(),
+            loginSpec = loginSpec,
+        )
+        return object : ProviderAdapter {
+            override val descriptor: ProviderDescriptor get() = desc
+            override fun invokeOperation(operation: String, payload: Map<String, Any?>): Map<String, Any?>? {
+                if (!reg.active.get()) return null
+                val r = call("provider.$operation", reg, mapOf("op" to operation, "args" to payload))
+                return when (r) {
+                    is CallFailure -> throw JsAbi.AbiException(r.code, r.message)
+                    is CallSuccess -> (r.value as? Map<*, *>)?.entries?.associate { (k, v) -> (k?.toString() ?: "") to v }
+                }
+            }
+        }
+    }
+
+    private fun isSafeSingleFileName(name: String): Boolean {
+        if (name.isEmpty() || name.length > 255 || name.startsWith(".") || name.endsWith(".")) return false
+        if (name.any { it.code < 0x20 || it.code == 0x7f || it in setOf('/', '\\', ':', '*', '?', '"', '<', '>', '|') }) {
+            return false
+        }
+        val stem = name.substringBefore('.').uppercase()
+        val reserved = setOf(
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        )
+        return stem !in reserved
+    }
+
+    private fun isSafeRelativeDir(raw: String): Boolean {
+        if (raw.isEmpty() || raw.length > 512 || raw.startsWith("/") || raw.startsWith("\\")) return false
+        val segs = raw.replace('\\', '/').split('/')
+        if (segs.isEmpty()) return false
+        return segs.all { seg ->
+            seg.isNotEmpty() && seg != "." && seg != ".." && isSafeSingleFileName(seg)
+        }
+    }
+
+    private fun webViewScriptFor(reg: Registration, options: Map<*, *>): WebViewScriptContribution {
+        val scriptId = (options["id"] as? String)?.trim()?.ifEmpty { null } ?: "$pluginId.wv"
+        val matches = stringListOption(options, "matches")
+        val rawRunAt = (options["runAt"] as? String)?.trim()?.lowercase().orEmpty()
+        val runAt = when (rawRunAt) {
+            "document-start", "document_start" -> "document-start"
+            "document-idle", "document_idle" -> "document-idle"
+            "document-end", "document_end", "" -> "document-end"
+            else -> "document-end"
+        }
+        val scriptText = (options["script"] as? String).orEmpty()
+        if (matches.isEmpty() || scriptText.isBlank()) {
+            throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "webViewScript requires non-empty matches and script")
+        }
+        return object : WebViewScriptContribution {
+            override val pluginId: String get() = this@JsExtensionBridge.pluginId
+            override val id: String get() = "$pluginId:$scriptId"
+            override val matches: List<String> get() = matches
+            override val runAt: String get() = runAt
+            override val script: String get() = scriptText
+            override fun onBridgeMessage(payload: Map<String, Any?>): Map<String, Any?>? {
+                if (!reg.active.get() || reg.jsCallbackId <= 0L) return null
+                val r = call("webViewBridge", reg, payload)
+                return if (r is CallSuccess) (r.value as? Map<*, *>)?.entries?.associate { (k, v) -> (k?.toString() ?: "") to v } else null
+            }
+        }
+    }
+
+    private fun uiPanelFor(reg: Registration, options: Map<*, *>): UiPanelContribution {
+        val panelId = (options["id"] as? String)?.trim()?.ifEmpty { null } ?: "$pluginId.panel"
+        val slot = (options["slot"] as? String)?.trim()?.ifEmpty { null } ?: "settings"
+        val title = (options["title"] as? String)?.trim()?.ifEmpty { null } ?: pluginId
+        return object : UiPanelContribution {
+            override val pluginId: String get() = this@JsExtensionBridge.pluginId
+            override val id: String get() = "$pluginId:$panelId"
+            override val slot: String get() = slot
+            override val title: String get() = title
+            override fun render(state: Map<String, Any?>): String? {
+                if (!reg.active.get()) return null
+                val r = call("ui.render", reg, mapOf("op" to "render", "state" to state))
+                if (r !is CallSuccess || r.value == null) return null
+                val encoded = if (r.value is String) r.value else JsJson.encode(r.value)
+                if (encoded.length > 262_144) {
+                    throw JsAbi.AbiException(JsAbi.Code.LIMIT, "ui.render output exceeds 256 KiB limit")
+                }
+                return encoded
+            }
+            override fun onAction(event: Map<String, Any?>): Map<String, Any?>? {
+                if (!reg.active.get()) return null
+                val r = call("ui.onAction", reg, mapOf("op" to "onAction", "event" to event))
+                return if (r is CallSuccess) (r.value as? Map<*, *>)?.entries?.associate { (k, v) -> (k?.toString() ?: "") to v } else null
+            }
+        }
+    }
 
     /**
      * JS `ProtocolClaim` —— 脚本唯一"声明"而非"实现"的扩展点。

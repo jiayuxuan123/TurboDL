@@ -2,12 +2,15 @@ package dev.turbodl.plugin.js
 
 import dev.turbodl.core.TurboConfig
 import dev.turbodl.core.TurboHttpClients
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.FileOutputStream
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.TimeUnit
@@ -81,20 +84,43 @@ internal class JsHostHttp(
     @Volatile
     private var clientSignature: String = ""
 
+    private val clientLock = Any()
+
     private fun httpClient(): OkHttpClient {
         val signature = transportSignature(engineConfig)
         client?.let { existing ->
             if (clientSignature == signature) return existing
         }
-        val built = TurboHttpClients.create(engineConfig).newBuilder()
-            // Per-call bounds: the plugin asks for less, never more, than the loader granted.
-            .callTimeout(config.httpTimeoutMillis, TimeUnit.MILLISECONDS)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .build()
-        client = built
-        clientSignature = signature
-        return built
+        synchronized(clientLock) {
+            client?.let { existing ->
+                if (clientSignature == signature) return existing
+            }
+            val builder = TurboHttpClients.create(engineConfig).newBuilder()
+                // Per-call bounds: the plugin asks for less, never more, than the loader granted.
+                .callTimeout(config.httpTimeoutMillis, TimeUnit.MILLISECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+            if (!config.allowPrivateAddresses) {
+                val baseDns = builder.build().dns
+                builder.dns(object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> {
+                        val addrs = baseDns.lookup(hostname)
+                        for (addr in addrs) {
+                            if (JsRequestPolicy.isRestrictedAddress(addr)) {
+                                throw UnknownHostException(
+                                    "outbound request to private/loopback/reserved IP for '$hostname' is blocked"
+                                )
+                            }
+                        }
+                        return addrs
+                    }
+                })
+            }
+            val built = builder.build()
+            client = built
+            clientSignature = signature
+            return built
+        }
     }
 
     /** What actually invalidates a client: anything HttpClientFactory reads to build one. */
@@ -191,7 +217,7 @@ internal class JsHostHttp(
         // Re-resolved and re-scheme-checked through the same policy entry point as a script-supplied
         // url: a `Location:` pointing at file:// or a non-http scheme is a refusal, not something to
         // hand to the transport.
-        val nextUrl = JsRequestPolicy.redirectTarget(location, url) ?: run {
+        val nextUrl = JsRequestPolicy.redirectTarget(location, url, config.allowPrivateAddresses) ?: run {
             runCatching { response.close() }
             throw JsPermissionException("redirect target '$location' is not a valid http(s) URL")
         }
@@ -216,11 +242,12 @@ internal class JsHostHttp(
 
     fun request(payloadJson: String?): Map<String, Any?> {
         val req = parseRequest(payloadJson, forDownload = false)
-        val target = JsRequestPolicy.parseUrl(req.url)
-        val credentialOrigin = JsRequestPolicy.credentialOrigin(target, req.originUrl)
+        val target = JsRequestPolicy.parseUrl(req.url, config.allowPrivateAddresses)
+        val credentialOrigin = JsRequestPolicy.credentialOrigin(target, req.originUrl, config.allowPrivateAddresses)
         return executeWithRedirects(req, target, credentialOrigin) { response, hops ->
             response.use {
                 val headers = it.headers.toMultimap().mapValues { e -> e.value.firstOrNull() ?: "" }
+                val headersList = it.headers.toMultimap().mapValues { e -> e.value.toList() }
                 if (headers.size > JsIoLimits.MAX_HEADER_COUNT) {
                     throw JsAbi.AbiException(JsAbi.Code.LIMIT, "response carried more than ${JsIoLimits.MAX_HEADER_COUNT} headers")
                 }
@@ -263,6 +290,7 @@ internal class JsHostHttp(
                     put("status", it.code.toLong())
                     put("statusText", it.message)
                     put("headers", headers)
+                    put("headersList", headersList)
                     put("url", it.request.url.toString())
                     put("redirects", hops.toLong())
                     putAll(bodyValue)
@@ -279,8 +307,8 @@ internal class JsHostHttp(
      */
     fun downloadToFile(payloadJson: String?): Map<String, Any?> {
         val req = parseRequest(payloadJson, forDownload = true)
-        val target = JsRequestPolicy.parseUrl(req.url)
-        val credentialOrigin = JsRequestPolicy.credentialOrigin(target, req.originUrl)
+        val target = JsRequestPolicy.parseUrl(req.url, config.allowPrivateAddresses)
+        val credentialOrigin = JsRequestPolicy.credentialOrigin(target, req.originUrl, config.allowPrivateAddresses)
         val downloadName = (payloadObject(payloadJson)["fileName"] as? String)
             ?: defaultFileName(target)
         val dest = sandbox.resolve(sandbox.downloads, downloadName)
@@ -331,6 +359,48 @@ internal class JsHostHttp(
                     "redirects" to hops.toLong(),
                 )
             }
+        }
+    }
+
+    /** Bounded concurrent HTTP batch: max 16 requests, max 4 parallel workers, shared overall deadline. */
+    fun batch(payloadJson: String?): List<Map<String, Any?>> {
+        val obj = payloadObject(payloadJson)
+        val rawList = obj["requests"] as? List<*>
+            ?: throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "host.http.batch requires a 'requests' array")
+        if (rawList.size > MAX_BATCH_REQUESTS) {
+            throw JsAbi.AbiException(JsAbi.Code.LIMIT, "host.http.batch accepts at most $MAX_BATCH_REQUESTS requests")
+        }
+        if (rawList.isEmpty()) return emptyList()
+        val maxConc = (JsValueCodec.asLongOrNull(obj["maxConcurrency"]) ?: 4L).toInt().coerceIn(1, MAX_BATCH_CONCURRENCY)
+        val overallBudgetMs = (config.httpTimeoutMillis * 2L).coerceIn(5_000L, 60_000L)
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(overallBudgetMs)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(minOf(maxConc, rawList.size))
+        return try {
+            val futures = rawList.map { item ->
+                pool.submit(java.util.concurrent.Callable {
+                    try {
+                        val itemJson = JsJson.encode(item)
+                        request(itemJson)
+                    } catch (t: Throwable) {
+                        mapOf(
+                            "ok" to false,
+                            "status" to 0L,
+                            "error" to (t.message ?: t.javaClass.simpleName),
+                        )
+                    }
+                })
+            }
+            futures.map { f ->
+                val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()).coerceAtLeast(1L)
+                try {
+                    f.get(remainingMs, TimeUnit.MILLISECONDS)
+                } catch (e: java.util.concurrent.TimeoutException) {
+                    f.cancel(true)
+                    mapOf("ok" to false, "status" to 0L, "error" to "batch request timed out")
+                }
+            }
+        } finally {
+            pool.shutdownNow()
         }
     }
 
@@ -412,6 +482,8 @@ internal class JsHostHttp(
     companion object {
         /** Redirect hops one `host.http` call may follow before it is treated as a loop. */
         const val MAX_REDIRECT_HOPS = 5
+        const val MAX_BATCH_REQUESTS = 16
+        const val MAX_BATCH_CONCURRENCY = 4
 
         private val HEX = "0123456789abcdef".toCharArray()
 
@@ -537,6 +609,83 @@ internal class JsHostCrypto(private val config: JsPluginConfig) {
             "decode" -> mapOf("hex" to JsHostHttp.toHex(JsHostHttp.fromHex(textOf(obj["text"], "text"))))
             else -> throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "hex mode must be encode|decode")
         }
+    }
+
+    fun base64DecodeText(payloadJson: String?): Map<String, Any?> {
+        val obj = objectOf(payloadJson)
+        val bytes = JsHostHttp.fromBase64(textOf(obj["text"], "text"))
+        if (bytes.size.toLong() > maxInputBytes) {
+            throw JsAbi.AbiException(JsAbi.Code.LIMIT, "base64DecodeText exceeds input limit")
+        }
+        return mapOf("text" to String(bytes, Charsets.UTF_8))
+    }
+
+    fun utf8(payloadJson: String?): Map<String, Any?> {
+        val obj = objectOf(payloadJson)
+        return when (obj["mode"] as? String) {
+            "encode" -> mapOf("base64" to JsHostHttp.toBase64(textOf(obj["text"], "text").toByteArray(Charsets.UTF_8)))
+            "decode" -> mapOf("text" to String(JsHostHttp.fromBase64(textOf(obj["base64"], "base64")), Charsets.UTF_8))
+            else -> throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "utf8 mode must be encode|decode")
+        }
+    }
+
+    fun urlCodec(payloadJson: String?): Map<String, Any?> {
+        val obj = objectOf(payloadJson)
+        val text = textOf(obj["text"], "text")
+        return when (obj["mode"] as? String) {
+            "encode" -> mapOf("text" to java.net.URLEncoder.encode(text, "UTF-8").replace("+", "%20"))
+            "decode" -> mapOf("text" to java.net.URLDecoder.decode(text, "UTF-8"))
+            else -> throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "url mode must be encode|decode")
+        }
+    }
+
+    fun aesGcm(payloadJson: String?): Map<String, Any?> {
+        val obj = objectOf(payloadJson)
+        val mode = obj["mode"] as? String
+        val key = JsHostHttp.fromBase64(textOf(obj["keyBase64"], "keyBase64"))
+        val iv = JsHostHttp.fromBase64(textOf(obj["ivBase64"], "ivBase64"))
+        val data = JsHostHttp.fromBase64(textOf(obj["dataBase64"], "dataBase64"))
+        if (key.size !in setOf(16, 24, 32)) throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "AES key must be 16/24/32 bytes")
+        if (iv.size != 12) throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "AES-GCM IV must be 12 bytes")
+        if (data.size.toLong() > maxInputBytes) throw JsAbi.AbiException(JsAbi.Code.LIMIT, "AES-GCM data exceeds input limit")
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        val opMode = when (mode) {
+            "encrypt" -> javax.crypto.Cipher.ENCRYPT_MODE
+            "decrypt" -> javax.crypto.Cipher.DECRYPT_MODE
+            else -> throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "aesGcm mode must be encrypt|decrypt")
+        }
+        cipher.init(opMode, SecretKeySpec(key, "AES"), javax.crypto.spec.GCMParameterSpec(128, iv))
+        (obj["aadBase64"] as? String)?.takeIf { it.isNotEmpty() }?.let { cipher.updateAAD(JsHostHttp.fromBase64(it)) }
+        val result = try {
+            cipher.doFinal(data)
+        } catch (t: Throwable) {
+            throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "AES-GCM $mode failed: ${t.message}")
+        }
+        return mapOf("base64" to JsHostHttp.toBase64(result))
+    }
+
+    fun aesCbc(payloadJson: String?): Map<String, Any?> {
+        val obj = objectOf(payloadJson)
+        val mode = obj["mode"] as? String
+        val key = JsHostHttp.fromBase64(textOf(obj["keyBase64"], "keyBase64"))
+        val iv = JsHostHttp.fromBase64(textOf(obj["ivBase64"], "ivBase64"))
+        val data = JsHostHttp.fromBase64(textOf(obj["dataBase64"], "dataBase64"))
+        if (key.size !in setOf(16, 24, 32)) throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "AES key must be 16/24/32 bytes")
+        if (iv.size != 16) throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "AES-CBC IV must be 16 bytes")
+        if (data.size.toLong() > maxInputBytes) throw JsAbi.AbiException(JsAbi.Code.LIMIT, "AES-CBC data exceeds input limit")
+        val cipher = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding")
+        val opMode = when (mode) {
+            "encrypt" -> javax.crypto.Cipher.ENCRYPT_MODE
+            "decrypt" -> javax.crypto.Cipher.DECRYPT_MODE
+            else -> throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "aesCbc mode must be encrypt|decrypt")
+        }
+        cipher.init(opMode, SecretKeySpec(key, "AES"), javax.crypto.spec.IvParameterSpec(iv))
+        val result = try {
+            cipher.doFinal(data)
+        } catch (t: Throwable) {
+            throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "AES-CBC $mode failed: ${t.message}")
+        }
+        return mapOf("base64" to JsHostHttp.toBase64(result))
     }
 
     private fun normalize(requested: String?, allowed: Set<String>, label: String): String {
@@ -734,6 +883,226 @@ internal class JsHostEnvironment(
         return config.secretStore.keys(scope)
     }
 
+    // ------------------------------------------------------------ 插件隔离多账号凭证仓（ABI v2）
+
+    private val cookieJar = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, String>>()
+
+    fun cookieGet(payloadJson: String?): Map<String, Any?> {
+        val obj = objectOf(payloadJson)
+        val domain = normalizeCookieDomain(obj["domain"] as? String)
+        val map = cookieJar[domain]?.toMap().orEmpty()
+        val header = map.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        return mapOf("domain" to domain, "cookies" to map, "header" to header)
+    }
+
+    private val accountLock = Any()
+
+    fun cookieSet(payloadJson: String?): Map<String, Any?> {
+        val obj = objectOf(payloadJson)
+        val domain = normalizeCookieDomain(obj["domain"] as? String)
+        val name = (obj["name"] as? String)?.trim().orEmpty()
+        val value = (obj["value"] as? String)?.trim().orEmpty()
+        if (name.isEmpty() || name.length > 256 || name.any { it.code < 0x20 || it.code == 0x7f || it == ';' || it == '=' }) {
+            throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "invalid cookie name")
+        }
+        if (value.length > 8192 || value.any { it.code < 0x20 || it.code == 0x7f || it == ';' }) {
+            throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "invalid cookie value")
+        }
+        val bucket = cookieJar.computeIfAbsent(domain) { java.util.concurrent.ConcurrentHashMap() }
+        if (bucket.size >= 128 && !bucket.containsKey(name)) {
+            throw JsAbi.AbiException(JsAbi.Code.LIMIT, "cookie jar limit exceeded for domain '$domain'")
+        }
+        bucket[name] = value
+        return mapOf("ok" to true)
+    }
+
+    fun cookieRemove(payloadJson: String?): Map<String, Any?> {
+        val obj = objectOf(payloadJson)
+        val domain = normalizeCookieDomain(obj["domain"] as? String)
+        val name = (obj["name"] as? String)?.trim().orEmpty()
+        val removed = cookieJar[domain]?.remove(name) != null
+        return mapOf("removed" to removed)
+    }
+
+    fun cookieClear(payloadJson: String?): Map<String, Any?> {
+        val domain = if (payloadJson.isNullOrBlank() || payloadJson == "null") null
+        else (objectOf(payloadJson)["domain"] as? String)?.takeIf { it.isNotBlank() }
+        if (domain == null) {
+            cookieJar.clear()
+        } else {
+            cookieJar.remove(normalizeCookieDomain(domain))
+        }
+        return mapOf("ok" to true)
+    }
+
+    private fun normalizeCookieDomain(raw: String?): String {
+        val d = raw?.trim()?.lowercase()?.removePrefix(".")?.takeIf { it.isNotEmpty() && it.length <= 253 }
+            ?: throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "cookie domain is required")
+        if (!d.all { it in 'a'..'z' || it in '0'..'9' || it == '.' || it == '-' } || d.contains("..") || d.endsWith('.')) {
+            throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "invalid cookie domain '$raw'")
+        }
+        return d
+    }
+
+    private fun accountIndexKey(): String = "__acc_index__"
+    private fun accountActiveKey(): String = "__acc_active__"
+    private fun accountSecretKey(accountId: String, key: String): String {
+        val cleanAcc = validateAccountId(accountId)
+        val cleanKey = key.trim()
+        if (cleanKey.isEmpty() || cleanKey.length > 48 || !cleanKey.all { it.isLetterOrDigit() || it == '_' || it == '-' || it == '.' }) {
+            throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "invalid account secret key '$key'")
+        }
+        // Length-delimited prefix prevents accountId "a" colliding with "a_b".
+        return "acc:${cleanAcc.length}:${cleanAcc}:${cleanKey}"
+    }
+
+    private fun legacyAccountSecretKey(accountId: String, key: String): String = "acc_${accountId}_${key}"
+
+    private fun validateAccountId(raw: String?): String {
+        val id = raw?.trim().orEmpty()
+        if (id.isEmpty() || id.length > 32 || !id.all { it.isLetterOrDigit() || it == '_' || it == '-' }) {
+            throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "invalid accountId '$raw'")
+        }
+        return id
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun loadAccountIndex(scope: JsSecretScope): MutableMap<String, Map<String, Any?>> {
+        val raw = config.secretStore.get(scope, accountIndexKey()) ?: return LinkedHashMap()
+        val decoded = runCatching { JsValueCodec.decodeFromJs(raw, "account index") as? Map<*, *> }.getOrNull()
+            ?: return LinkedHashMap()
+        val out = LinkedHashMap<String, Map<String, Any?>>()
+        for ((k, v) in decoded) {
+            val id = k?.toString() ?: continue
+            val m = (v as? Map<*, *>)?.entries?.associate { (mk, mv) -> (mk?.toString() ?: "") to mv } ?: emptyMap()
+            out[id] = m
+        }
+        return out
+    }
+
+    fun accountList(): List<Map<String, Any?>> = synchronized(accountLock) {
+        val scope = requireSecretScope()
+        if (!config.secretStore.isAvailable()) return emptyList()
+        val active = config.secretStore.get(scope, accountActiveKey())
+        return loadAccountIndex(scope).entries.map { (id, meta) ->
+            buildMap {
+                putAll(meta)
+                put("id", id)
+                put("active", id == active)
+            }
+        }
+    }
+
+    fun accountGetActive(): Map<String, Any?>? = synchronized(accountLock) {
+        val scope = requireSecretScope()
+        if (!config.secretStore.isAvailable()) return null
+        val active = config.secretStore.get(scope, accountActiveKey())
+        val index = loadAccountIndex(scope)
+        val chosen = active?.takeIf { index.containsKey(it) } ?: index.keys.firstOrNull() ?: return null
+        return buildMap {
+            putAll(index[chosen].orEmpty())
+            put("id", chosen)
+            put("active", true)
+        }
+    }
+
+    fun accountGetSecret(payloadJson: String?): Any? = synchronized(accountLock) {
+        val scope = requireSecretScope()
+        if (!config.secretStore.isAvailable()) {
+            throw JsAbi.AbiException(JsAbi.Code.PERMISSION, "本设备没有可用的凭据存储后端（host.account 不可用）")
+        }
+        val obj = objectOf(payloadJson)
+        val accountId = validateAccountId(obj["accountId"] as? String)
+        val key = obj["key"] as? String ?: throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "account.getSecret requires 'key'")
+        val primary = config.secretStore.get(scope, accountSecretKey(accountId, key))
+        return primary ?: config.secretStore.get(scope, legacyAccountSecretKey(accountId, key.trim()))
+    }
+
+    fun accountSave(payloadJson: String?): Map<String, Any?> = synchronized(accountLock) {
+        val scope = requireSecretScope()
+        if (!config.secretStore.isAvailable()) {
+            throw JsAbi.AbiException(JsAbi.Code.PERMISSION, "本设备没有可用的凭据存储后端（host.account 不可用）")
+        }
+        val obj = objectOf(payloadJson)
+        val accountId = validateAccountId(obj["accountId"] as? String)
+        val metaRaw = obj["meta"] as? Map<*, *> ?: emptyMap<String, Any?>()
+        val meta = LinkedHashMap<String, Any?>()
+        for ((k, v) in metaRaw) {
+            val ks = k?.toString()?.takeIf { it.isNotBlank() } ?: continue
+            meta[ks] = JsValueCodec.requireValid(v, "account.meta.$ks")
+        }
+        val secretsRaw = obj["secrets"] as? Map<*, *> ?: emptyMap<String, Any?>()
+        val validatedSecrets = LinkedHashMap<String, String>()
+        for ((k, v) in secretsRaw) {
+            val ks = k?.toString() ?: continue
+            val vs = v as? String ?: throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "account secret '$ks' must be string")
+            if (vs.length > JsSecretScope.MAX_VALUE_CHARS) {
+                throw JsAbi.AbiException(JsAbi.Code.LIMIT, "account secret '$ks' exceeds limit")
+            }
+            validatedSecrets[accountSecretKey(accountId, ks)] = vs
+        }
+        val index = loadAccountIndex(scope)
+        index[accountId] = meta
+        val encodedIndex = JsValueCodec.encodeForJs(index)
+        if (encodedIndex.length > JsSecretScope.MAX_VALUE_CHARS) {
+            throw JsAbi.AbiException(JsAbi.Code.LIMIT, "account index exceeds ${JsSecretScope.MAX_VALUE_CHARS} chars limit")
+        }
+        for ((storageKey, vs) in validatedSecrets) {
+            config.secretStore.put(scope, storageKey, vs)
+        }
+        config.secretStore.put(scope, accountIndexKey(), encodedIndex)
+        val setActive = (obj["setActive"] as? Boolean) ?: (config.secretStore.get(scope, accountActiveKey()) == null)
+        if (setActive) {
+            config.secretStore.put(scope, accountActiveKey(), accountId)
+        }
+        return mapOf("ok" to true, "id" to accountId)
+    }
+
+    fun accountSetActive(payloadJson: String?): Map<String, Any?> = synchronized(accountLock) {
+        val scope = requireSecretScope()
+        if (!config.secretStore.isAvailable()) {
+            throw JsAbi.AbiException(JsAbi.Code.PERMISSION, "本设备没有可用的凭据存储后端（host.account 不可用）")
+        }
+        val obj = objectOf(payloadJson)
+        val accountId = validateAccountId(obj["accountId"] as? String)
+        val index = loadAccountIndex(scope)
+        if (!index.containsKey(accountId)) {
+            throw JsAbi.AbiException(JsAbi.Code.NOT_FOUND, "account '$accountId' not found")
+        }
+        config.secretStore.put(scope, accountActiveKey(), accountId)
+        return mapOf("ok" to true, "id" to accountId)
+    }
+
+    fun accountRemove(payloadJson: String?): Map<String, Any?> = synchronized(accountLock) {
+        val scope = requireSecretScope()
+        if (!config.secretStore.isAvailable()) return mapOf("removed" to false)
+        val obj = objectOf(payloadJson)
+        val accountId = validateAccountId(obj["accountId"] as? String)
+        val index = loadAccountIndex(scope)
+        val removed = index.remove(accountId) != null
+        config.secretStore.put(scope, accountIndexKey(), JsValueCodec.encodeForJs(index))
+        val exactPrefix = "acc:${accountId.length}:${accountId}:"
+        val legacyPrefix = "acc_${accountId}_"
+        for (k in config.secretStore.keys(scope)) {
+            if (k.startsWith(exactPrefix)) {
+                config.secretStore.remove(scope, k)
+            } else if (k.startsWith(legacyPrefix)) {
+                val claimedByOther = index.keys.any { other ->
+                    other.length > accountId.length && k.startsWith("acc_${other}_")
+                }
+                if (!claimedByOther) {
+                    config.secretStore.remove(scope, k)
+                }
+            }
+        }
+        if (config.secretStore.get(scope, accountActiveKey()) == accountId) {
+            val next = index.keys.firstOrNull()
+            if (next != null) config.secretStore.put(scope, accountActiveKey(), next)
+            else config.secretStore.remove(scope, accountActiveKey())
+        }
+        return mapOf("removed" to removed)
+    }
+
     /**
      * 校验并返回插件键名。
      *
@@ -744,6 +1113,10 @@ internal class JsHostEnvironment(
         val obj = objectOf(payloadJson)
         val key = obj["key"] as? String
             ?: throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "缺少 key")
+        val trimmed = key.trim()
+        if (trimmed.startsWith("__acc_") || trimmed.startsWith("acc:") || trimmed.startsWith("acc_")) {
+            throw JsAbi.AbiException(JsAbi.Code.VALIDATION, "key '$key' uses a reserved account prefix")
+        }
         scope.validateKey(key)?.let { reason ->
             throw JsAbi.AbiException(JsAbi.Code.VALIDATION, reason)
         }

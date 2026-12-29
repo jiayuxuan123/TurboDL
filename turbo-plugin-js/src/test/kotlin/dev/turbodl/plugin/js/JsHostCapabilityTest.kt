@@ -162,10 +162,12 @@ class JsHostCapabilityTest {
         id: String = "parser.cap",
         js: JsPluginConfig = JsPluginConfig(),
         engine: TurboConfig = TurboConfig(),
+        allowLocalhostForTestServer: Boolean = true,
     ): Harness {
+        val effectiveJs = if (allowLocalhostForTestServer) js.copy(allowPrivateAddresses = true) else js
         val logs = java.util.concurrent.CopyOnWriteArrayList<String>()
         val h = PluginHost(logger = { msg, e -> logs.add(msg + (e?.let { " — ${it.message}" } ?: "")) })
-        h.install(JsPluginLoaderPlugin(engine, js))
+        h.install(JsPluginLoaderPlugin(engine, effectiveJs))
         h.loadSource(PluginSource("js", "inline:$script", mapOf("pluginId" to id)))
         h.extensions.all(ExtensionPoints.LINK_PARSER).firstOrNull()?.parse("go")
         return Harness(h, logs, id)
@@ -682,6 +684,41 @@ class JsHostCapabilityTest {
             redirect.stop(0)
             echo.stop(0)
         }
+    }
+
+    // ------------------------------------------------------------------ SSRF guard (default production config)
+
+    @Test
+    fun `default config blocks loopback private link-local and metadata addresses`() {
+        JsEngineProbe.requireEngine()
+        val harness = run(
+            script(
+                """
+                var targets = [
+                  'http://127.0.0.1:8080/secret',
+                  'http://localhost:17890/api/v1/health',
+                  'http://169.254.169.254/latest/meta-data/',
+                  'http://10.0.0.1/admin',
+                  'http://192.168.1.1/',
+                  'http://[::1]:8080/'
+                ];
+                var codes = [];
+                for (var i = 0; i < targets.length; i++) {
+                  try {
+                    host.http.request({url: targets[i]});
+                    codes.push('through');
+                  } catch (e) {
+                    codes.push(e.code || 'err');
+                  }
+                }
+                host.log.info('SSRF:' + codes.join(','));
+                """.trimIndent()
+            ),
+            js = JsPluginConfig(followRedirects = true),
+            allowLocalhostForTestServer = false,
+        )
+        assertEquals("permission,permission,permission,permission,permission,permission", harness.value("SSRF:"))
+        harness.close()
     }
 
     // ------------------------------------------------------------------ permission boundary

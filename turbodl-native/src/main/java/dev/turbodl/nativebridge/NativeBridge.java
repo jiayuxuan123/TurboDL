@@ -33,6 +33,11 @@ public final class NativeBridge {
     public static native void nDestroy(long handle);
     public static native void nNetworkChanged(long handle);
     public static native void nSetSpeedLimit(long handle, long bytesPerSecond);
+    public static native void nSetMaxActiveTasks(long handle, int maxActiveTasks);
+    public static native void nSetTaskSpeedLimit(long handle, long task, long bytesPerSecond);
+    public static native void nApplyTaskPolicy(long handle, long task, int mask, int connections,
+        long requestWindowBytes, int transferFlags, int httpVersion, long speedLimitBytesPerSecond,
+        int retryDelayMs);
     public static native long nSubmit(long handle, byte[] url, byte[] destination, byte[] stableKey,
         byte[] expectedSha256, byte[][] headerNames, byte[][] headerValues, int connections,
         long windowBytes, int connectTimeoutMs, int readTimeoutMs, byte[][] network,

@@ -90,6 +90,31 @@ object ExtensionPoints {
      */
     val PROTOCOL_HANDLER: ExtensionPointKey<ProtocolClaim> =
         ExtensionPointKey.of("turbo.protocolHandler")
+
+    /** ABI v2 engine control layers (zero byte-plane copy, decoupled from active transfer lifecycle). */
+    val RESOLVER_LAYER: ExtensionPointKey<ResolverLayer> =
+        ExtensionPointKey.of("dev.turbodl.cap.layer.resolver")
+
+    val REQUEST_LAYER: ExtensionPointKey<RequestLayer> =
+        ExtensionPointKey.of("dev.turbodl.cap.layer.request")
+
+    val STRATEGY_LAYER: ExtensionPointKey<StrategyLayer> =
+        ExtensionPointKey.of("dev.turbodl.cap.layer.strategy")
+
+    val POST_PROCESS_LAYER: ExtensionPointKey<PostProcessLayer> =
+        ExtensionPointKey.of("dev.turbodl.cap.layer.postprocess")
+
+    /** ABI v2 generic remote storage/share provider adapter. */
+    val PROVIDER_ADAPTER: ExtensionPointKey<ProviderAdapter> =
+        ExtensionPointKey.of("dev.turbodl.cap.provider.adapter")
+
+    /** ABI v2 controlled WebView user-script contribution. */
+    val WEBVIEW_SCRIPT: ExtensionPointKey<WebViewScriptContribution> =
+        ExtensionPointKey.of("dev.turbodl.cap.webview.script")
+
+    /** ABI v2 declarative UI panel (YunUI RenderIR JSON). */
+    val UI_PANEL: ExtensionPointKey<UiPanelContribution> =
+        ExtensionPointKey.of("dev.turbodl.cap.ui.panel")
 }
 
 /**

@@ -19,9 +19,10 @@ import java.util.concurrent.atomic.AtomicLong
  */
 internal object JsAbi {
 
-    /** Major version of the JS-facing ABI (negotiated against TurboDL `ApiVersion.major`). */
-    const val ABI_MAJOR: Int = 1
-    const val ABI_VERSION: String = "1.0.0"
+    /** Major version of the JS-facing ABI (v2 is strictly backward-compatible with v1 scripts). */
+    const val ABI_MAJOR: Int = 2
+    const val ABI_VERSION: String = "2.0.0"
+    val SUPPORTED_ABI_MAJORS: Set<Int> = setOf(1, 2)
 
     /** Resource path of the shim, shipped inside the module jar. */
     private const val SHIM_RESOURCE = "abi.js"

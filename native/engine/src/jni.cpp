@@ -123,6 +123,25 @@ JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nNetworkChange
 JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nSetSpeedLimit(JNIEnv* env,jclass,jlong id,jlong speed){try{auto value=instance(id);if(speed<0)throw std::invalid_argument("Speed limit cannot be negative");checked(td_engine_set_speed_limit(value->engine,static_cast<uint64_t>(speed)));}catch(const std::exception& e){error(env,e.what());}catch(...){error(env,"Speed limit update failed");}}
 JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nSetMaxActiveTasks(JNIEnv* env,jclass,jlong id,jint tasks){try{auto value=instance(id);if(tasks<1 || tasks>64)throw std::invalid_argument("Max active tasks must be in 1..64");checked(td_engine_set_max_active_tasks(value->engine,static_cast<uint32_t>(tasks)));}catch(const std::exception& e){error(env,e.what());}catch(...){error(env,"Max active tasks update failed");}}
 JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nSetTaskSpeedLimit(JNIEnv* env,jclass,jlong id,jlong task,jlong speed){try{auto value=instance(id);if(speed<0)throw std::invalid_argument("Task speed limit cannot be negative");checked(td_task_set_speed_limit(value->engine,static_cast<td_task_id>(task),static_cast<uint64_t>(speed)));}catch(const std::exception& e){error(env,e.what());}catch(...){error(env,"Task speed limit update failed");}}
+JNIEXPORT void JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nApplyTaskPolicy(JNIEnv* env,jclass,jlong id,jlong task,jint mask,jint connections,jlong request_window,jint transfer_flags,jint http_version,jlong speed_limit,jint retry_delay_ms){
+    try{
+        auto value=instance(id);
+        if(mask<0 || connections<0 || request_window<0 || http_version<0 || speed_limit<0 || retry_delay_ms<0)
+            throw std::invalid_argument("Invalid task policy update arguments");
+        td_task_policy_update u{};
+        u.struct_size=sizeof(u);
+        u.abi_version=TD_ABI_VERSION;
+        u.mask=static_cast<uint32_t>(mask);
+        u.connections=static_cast<uint32_t>(connections);
+        u.request_window_bytes=static_cast<uint64_t>(request_window);
+        u.transfer_flags=static_cast<uint32_t>(transfer_flags);
+        u.http_version=static_cast<uint32_t>(http_version);
+        u.speed_limit_bytes_per_second=static_cast<uint64_t>(speed_limit);
+        u.retry_delay_ms=static_cast<uint32_t>(retry_delay_ms);
+        checked(td_task_apply_policy(value->engine,static_cast<td_task_id>(task),&u));
+    }catch(const std::exception& e){error(env,e.what());}
+    catch(...){error(env,"Task policy update failed");}
+}
 JNIEXPORT jlong JNICALL Java_dev_turbodl_nativebridge_NativeBridge_nSubmitHttp(
     JNIEnv* env,jclass,jlong id,jbyteArray url,jbyteArray destination,jbyteArray stable,
     jbyteArray expected,jobjectArray names,jobjectArray values,jint connections,jlong window,

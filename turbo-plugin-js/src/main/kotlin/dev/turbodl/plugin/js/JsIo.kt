@@ -7,6 +7,9 @@ import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 
 /**
  * Byte and text ceilings for the JS provider.
@@ -114,16 +117,129 @@ internal object JsRequestPolicy {
         "referer",
     )
 
-    /** Parse and scheme-check a URL the script gave us. */
-    fun parseUrl(raw: String): HttpUrl =
-        raw.toHttpUrlOrNull()?.takeIf { it.isHttps || it.isHttp }
+    /** Parse, scheme-check, and SSRF-check a URL the script gave us. */
+    fun parseUrl(raw: String, allowPrivateAddresses: Boolean = false): HttpUrl {
+        val parsed = raw.toHttpUrlOrNull()?.takeIf { it.isHttps || it.isHttp }
             ?: throw JsPermissionException("url '$raw' is not a valid http(s) URL")
+        if (!allowPrivateAddresses) {
+            validatePublicHost(parsed.host)
+        }
+        return parsed
+    }
+
+    /** Reject loopback, private, link-local, CGNAT, ULA, multicast, and reserved hosts/IPs (SSRF guard). */
+    fun validatePublicHost(rawHost: String) {
+        val host = rawHost.trim().trim('[', ']').lowercase()
+        if (host.isEmpty() ||
+            host == "localhost" ||
+            host.endsWith(".localhost") ||
+            host.endsWith(".local") ||
+            host.endsWith(".internal") ||
+            host.endsWith(".home.arpa")
+        ) {
+            throw JsPermissionException("outbound request to restricted host '$rawHost' is blocked")
+        }
+        // Check literal IP immediately without requiring DNS
+        parseLiteralIpOrNull(host)?.let { literal ->
+            if (isRestrictedAddress(literal)) {
+                throw JsPermissionException("outbound request to private/loopback/reserved IP '$rawHost' is blocked")
+            }
+            return
+        }
+        // Also inspect system DNS resolution when available; OkHttp Dns guard enforces at connect time too.
+        val resolved = runCatching { InetAddress.getAllByName(host) }.getOrNull()
+        if (resolved != null) {
+            for (addr in resolved) {
+                if (isRestrictedAddress(addr)) {
+                    throw JsPermissionException("outbound request to host '$rawHost' resolving to private/loopback/reserved IP is blocked")
+                }
+            }
+        }
+    }
+
+    fun isRestrictedAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress ||
+            addr.isLoopbackAddress ||
+            addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress ||
+            addr.isMulticastAddress
+        ) {
+            return true
+        }
+        val bytes = addr.address
+        if (addr is Inet4Address || bytes.size == 4) {
+            return isRestrictedIPv4Bytes(bytes, 0)
+        }
+        if (addr is Inet6Address && bytes.size == 16) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            // Unique Local Address fc00::/7
+            if ((b0 and 0xFE) == 0xFC) return true
+            // Documentation 2001:db8::/32
+            if (b0 == 0x20 && b1 == 0x01 && (bytes[2].toInt() and 0xFF) == 0x0D && (bytes[3].toInt() and 0xFF) == 0xB8) return true
+            // IPv4-mapped ::ffff:0:0/96 or IPv4-compatible ::/96
+            var zeroPrefix = true
+            for (i in 0 until 10) {
+                if (bytes[i].toInt() != 0) {
+                    zeroPrefix = false
+                    break
+                }
+            }
+            if (zeroPrefix) {
+                val mapped = (bytes[10].toInt() and 0xFF) == 0xFF && (bytes[11].toInt() and 0xFF) == 0xFF
+                val compat = bytes[10].toInt() == 0 && bytes[11].toInt() == 0
+                if (mapped || compat) {
+                    return isRestrictedIPv4Bytes(bytes, 12)
+                }
+            }
+            // NAT64 well-known prefix 64:ff9b::/96
+            if (b0 == 0x00 && b1 == 0x64 && (bytes[2].toInt() and 0xFF) == 0xFF && (bytes[3].toInt() and 0xFF) == 0x9B) {
+                var midZero = true
+                for (i in 4 until 12) {
+                    if (bytes[i].toInt() != 0) {
+                        midZero = false
+                        break
+                    }
+                }
+                if (midZero) return isRestrictedIPv4Bytes(bytes, 12)
+            }
+        }
+        return false
+    }
+
+    private fun isRestrictedIPv4Bytes(bytes: ByteArray, off: Int): Boolean {
+        val a = bytes[off].toInt() and 0xFF
+        val b = bytes[off + 1].toInt() and 0xFF
+        val c = bytes[off + 2].toInt() and 0xFF
+        return when {
+            a == 0 -> true                                    // 0.0.0.0/8 "this network"
+            a == 10 -> true                                   // 10.0.0.0/8 RFC1918
+            a == 100 && b in 64..127 -> true                  // 100.64.0.0/10 CGNAT RFC6598
+            a == 127 -> true                                  // 127.0.0.0/8 loopback
+            a == 169 && b == 254 -> true                      // 169.254.0.0/16 link-local / cloud metadata
+            a == 172 && b in 16..31 -> true                   // 172.16.0.0/12 RFC1918
+            a == 192 && b == 0 && (c == 0 || c == 2) -> true  // 192.0.0.0/24, 192.0.2.0/24
+            a == 192 && b == 168 -> true                      // 192.168.0.0/16 RFC1918
+            a == 198 && (b == 18 || b == 19) -> true          // 198.18.0.0/15 benchmark
+            a == 198 && b == 51 && c == 100 -> true           // 198.51.100.0/24 TEST-NET-2
+            a == 203 && b == 0 && c == 113 -> true            // 203.0.113.0/24 TEST-NET-3
+            a >= 224 -> true                                  // multicast & reserved 224.0.0.0/4+
+            else -> false
+        }
+    }
+
+    private fun parseLiteralIpOrNull(host: String): InetAddress? {
+        val isV4 = host.all { it in '0'..'9' || it == '.' } && host.contains('.')
+        val isV6 = host.contains(':')
+        if (!isV4 && !isV6) return null
+        return runCatching { InetAddress.getByName(host) }.getOrNull()
+    }
 
     private val HttpUrl.isHttp: Boolean get() = scheme == "http"
 
     /** The credential home: explicit `originUrl` when given and valid, else the request target. */
-    fun credentialOrigin(target: HttpUrl, originUrl: String?): HttpUrl =
-        if (originUrl.isNullOrBlank()) target else parseUrl(originUrl)
+    fun credentialOrigin(target: HttpUrl, originUrl: String?, allowPrivateAddresses: Boolean = false): HttpUrl =
+        if (originUrl.isNullOrBlank()) target else parseUrl(originUrl, allowPrivateAddresses)
 
     fun sameOrigin(left: HttpUrl, right: HttpUrl): Boolean =
         left.scheme == right.scheme && left.host == right.host && left.port == right.port
@@ -169,11 +285,13 @@ internal object JsRequestPolicy {
     private const val DEFAULT_UA = "TurboDL-js-plugin/1"
 
     /** Redirect target for a `Location`, validated the same way as the original URL. */
-    fun redirectTarget(location: String?, current: HttpUrl): HttpUrl? {
+    fun redirectTarget(location: String?, current: HttpUrl, allowPrivateAddresses: Boolean = false): HttpUrl? {
         if (location.isNullOrBlank()) return null
-        return current.resolve(location)?.let { resolved ->
-            resolved.takeIf { it.isHttps || it.isHttp }
+        val resolved = current.resolve(location)?.takeIf { it.isHttps || it.isHttp } ?: return null
+        if (!allowPrivateAddresses) {
+            validatePublicHost(resolved.host)
         }
+        return resolved
     }
 }
 

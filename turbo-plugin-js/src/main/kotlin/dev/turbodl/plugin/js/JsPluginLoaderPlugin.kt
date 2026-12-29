@@ -174,8 +174,8 @@ class JsPluginLoaderPlugin(
      * from the loader only — a script has no way to raise a byte or time bound, by construction.
      */
     private fun narrow(source: PluginSource): JsPluginConfig {
-        val requested = JsCapability.parse(source.attributes[ATTR_PERMISSIONS])
-        if (requested.isEmpty()) return jsConfig
+        val raw = source.attributes[ATTR_PERMISSIONS] ?: return jsConfig
+        val requested = JsCapability.parse(raw)
         val effective = requested intersect jsConfig.permissions
         return jsConfig.copy(permissions = effective)
     }

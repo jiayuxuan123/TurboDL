@@ -132,6 +132,7 @@ class JsScriptPlugin internal constructor(
                 sandbox = sandbox,
                 linkProvider = { runtime },
                 loaderDefaultPriority = defaultExtensionPriority,
+                grantedPermissions = config.permissions,
             )
             bridgeRef.set(bridge)
 

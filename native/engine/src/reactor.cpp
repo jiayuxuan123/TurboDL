@@ -193,6 +193,8 @@ struct Task {
     }
     bool restart_unverifiable=false,internal=false,media=false,insecure_tls=false;
     bool has_proxy=false,skip_final_hash=false,auto_concurrency=false,slow_start=false,dynamic_split=true,tail_assist=true;
+    std::atomic<bool> has_pending_policy{false};
+    td_task_policy_update pending_policy{};
     uint16_t proxy_port=0;
     td::AdaptiveSlots adaptive;
     std::optional<td::ed2k::Ed2kFileLink> ed2k;
@@ -1734,7 +1736,42 @@ struct td_engine {
             curl_easy_pause(request.easy,CURLPAUSE_CONT);
         }
     }
+    void apply_pending_policy_on_reactor(Task& t){
+        if(!t.has_pending_policy.load(std::memory_order_acquire))return;
+        td_task_policy_update u{};
+        {
+            std::lock_guard lock(t.mutex);
+            if(!t.has_pending_policy.load(std::memory_order_relaxed))return;
+            u=t.pending_policy;
+            t.pending_policy={};
+            t.has_pending_policy.store(false,std::memory_order_release);
+        }
+        if(u.mask & TD_POLICY_CONNECTIONS){
+            t.connections=u.connections;
+            t.adaptive_cached_ceiling=0;
+        }
+        if(u.mask & TD_POLICY_REQUEST_WINDOW)t.window=u.request_window_bytes;
+        if(u.mask & TD_POLICY_TRANSFER_FLAGS){
+            const bool want_whole=(u.transfer_flags & TD_TRANSFER_WHOLE_FILE)!=0;
+            // Preserve the submit_task invariant: do not toggle whole_file on ranged/known-length or active tasks.
+            if(t.source_length<0 && t.requests.empty()){
+                t.whole_file=want_whole;
+            }
+            t.restart_unverifiable=(u.transfer_flags & TD_TRANSFER_RESTART_UNVERIFIABLE_CACHE)!=0;
+            t.skip_final_hash=(u.transfer_flags & TD_TRANSFER_SKIP_FINAL_HASH)!=0;
+            t.auto_concurrency=(u.transfer_flags & TD_TRANSFER_AUTO_CONCURRENCY)!=0;
+            t.dynamic_split=(u.transfer_flags & TD_TRANSFER_DISABLE_DYNAMIC_SPLIT)==0;
+            t.tail_assist=(u.transfer_flags & TD_TRANSFER_DISABLE_TAIL_ASSIST)==0;
+            t.slow_start=(u.transfer_flags & TD_TRANSFER_SLOW_START)!=0;
+        }
+        if(u.mask & TD_POLICY_HTTP_VERSION)t.http_version=u.http_version;
+        if(u.mask & TD_POLICY_SPEED_LIMIT)t.task_speed_limit.store(u.speed_limit_bytes_per_second,std::memory_order_relaxed);
+        if(u.mask & TD_POLICY_RETRY_DELAY_MS){
+            t.retry_at=u.retry_delay_ms==0?Clock::time_point{}:Clock::now()+std::chrono::milliseconds(u.retry_delay_ms);
+        }
+    }
     void step(Task& t,bool allow_task){
+        apply_pending_policy_on_reactor(t);
         if(t.media){step_media(t);return;}
         const bool io_complete=collect_io(t);
         if(!io_complete && t.io_purpose!=2)return;
@@ -2188,6 +2225,37 @@ int32_t td_task_set_speed_limit(td_engine* e,td_task_id id,uint64_t speed){
     std::shared_ptr<Task> task;
     {std::lock_guard lock(e->mutex);auto it=e->tasks.find(id);if(it==e->tasks.end())return TD_NOT_FOUND;task=it->second;}
     task->task_speed_limit.store(speed,std::memory_order_relaxed);
+    return curl_multi_wakeup(e->multi)==CURLM_OK?TD_OK:TD_INTERNAL;
+}
+int32_t td_task_apply_policy(td_engine* e,td_task_id id,const td_task_policy_update* u){
+    if(!e || !u || u->struct_size<sizeof(td_task_policy_update) || u->abi_version!=TD_ABI_VERSION || u->reserved!=0)return TD_INVALID;
+    const uint32_t known_mask=TD_POLICY_CONNECTIONS|TD_POLICY_REQUEST_WINDOW|TD_POLICY_TRANSFER_FLAGS|TD_POLICY_HTTP_VERSION|TD_POLICY_SPEED_LIMIT|TD_POLICY_RETRY_DELAY_MS;
+    if((u->mask & ~known_mask)!=0)return TD_INVALID;
+    const uint32_t known_transfer_flags=TD_TRANSFER_WHOLE_FILE|TD_TRANSFER_RESTART_UNVERIFIABLE_CACHE|TD_TRANSFER_SKIP_FINAL_HASH|TD_TRANSFER_AUTO_CONCURRENCY|TD_TRANSFER_DISABLE_DYNAMIC_SPLIT|TD_TRANSFER_DISABLE_TAIL_ASSIST|TD_TRANSFER_SLOW_START;
+    if((u->mask & TD_POLICY_TRANSFER_FLAGS) && (u->transfer_flags & ~known_transfer_flags)!=0)return TD_INVALID;
+    if((u->mask & TD_POLICY_CONNECTIONS) && (u->connections<1 || u->connections>512))return TD_INVALID;
+    if((u->mask & TD_POLICY_REQUEST_WINDOW) && (u->request_window_bytes<8192 || u->request_window_bytes>67108864))return TD_INVALID;
+    if((u->mask & TD_POLICY_HTTP_VERSION) && u->http_version>3)return TD_INVALID;
+    if((u->mask & TD_POLICY_SPEED_LIMIT) && u->speed_limit_bytes_per_second>max_offset)return TD_INVALID;
+    if((u->mask & TD_POLICY_RETRY_DELAY_MS) && u->retry_delay_ms>300000)return TD_INVALID;
+    std::shared_ptr<Task> task;
+    {std::lock_guard lock(e->mutex);auto it=e->tasks.find(id);if(it==e->tasks.end())return TD_NOT_FOUND;task=it->second;}
+    // Queue the update under task->mutex and let the single reactor thread apply all
+    // fields inside step(), preventing any cross-thread data race or stale speed-limit overwrite.
+    {
+        std::lock_guard task_lock(task->mutex);
+        auto& dst=task->pending_policy;
+        dst.struct_size=sizeof(dst);
+        dst.abi_version=TD_ABI_VERSION;
+        dst.mask|=u->mask;
+        if(u->mask & TD_POLICY_CONNECTIONS)dst.connections=u->connections;
+        if(u->mask & TD_POLICY_REQUEST_WINDOW)dst.request_window_bytes=u->request_window_bytes;
+        if(u->mask & TD_POLICY_TRANSFER_FLAGS)dst.transfer_flags=u->transfer_flags;
+        if(u->mask & TD_POLICY_HTTP_VERSION)dst.http_version=u->http_version;
+        if(u->mask & TD_POLICY_SPEED_LIMIT)dst.speed_limit_bytes_per_second=u->speed_limit_bytes_per_second;
+        if(u->mask & TD_POLICY_RETRY_DELAY_MS)dst.retry_delay_ms=u->retry_delay_ms;
+        task->has_pending_policy.store(true,std::memory_order_release);
+    }
     return curl_multi_wakeup(e->multi)==CURLM_OK?TD_OK:TD_INTERNAL;
 }
 static int32_t submit_task(td_engine* e,const td_task_options* o,td_task_id* out,const td::MediaOptions* media,bool internal,const char* ed2k_link){

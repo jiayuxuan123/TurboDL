@@ -24,8 +24,8 @@
 (function (global) {
   "use strict";
 
-  var ABI_MAJOR = 1;
-  var ABI_VERSION = "1.0.0";
+  var ABI_MAJOR = 2;
+  var ABI_VERSION = "2.0.0";
 
   // ---------------------------------------------------------------- boundary primitives
 
@@ -127,11 +127,68 @@
 
   var host = Object.create(null);
 
+  host.capabilities = function () {
+    return nativeCall("host.capabilities", null);
+  };
+
   host.http = Object.create(null);
 
   /** POST-shaped request descriptor is normalized here so JS cannot smuggle extra fields inward. */
   host.http.request = function (options) {
     return nativeCall("http.request", normalizeHttpOptions(options, false));
+  };
+
+  /** Convenience GET helper aligned with Windows moejs runtime. */
+  host.http.get = function (url, options) {
+    var opts = {};
+    if (options && typeof options === "object") {
+      for (var k in options) {
+        if (Object.prototype.hasOwnProperty.call(options, k)) opts[k] = options[k];
+      }
+    }
+    opts.url = String(url);
+    if (opts.method === undefined) opts.method = "GET";
+    return host.http.request(opts);
+  };
+
+  /** Convenience POST helper aligned with Windows moejs runtime. */
+  host.http.post = function (url, body, options) {
+    var opts = {};
+    if (options && typeof options === "object") {
+      for (var k in options) {
+        if (Object.prototype.hasOwnProperty.call(options, k)) opts[k] = options[k];
+      }
+    }
+    opts.url = String(url);
+    opts.method = "POST";
+    if (body !== undefined && opts.body === undefined && opts.bodyBase64 === undefined) opts.body = body;
+    return host.http.request(opts);
+  };
+
+  /** Bounded concurrent batch of HTTP requests (max 16 requests, max 4 parallel). */
+  host.http.batch = function (requests, maxConcurrency) {
+    if (Object.prototype.toString.call(requests) !== "[object Array]") {
+      throw new Error("host.http.batch expects an array of request options");
+    }
+    var normalized = [];
+    for (var i = 0; i < requests.length; i++) {
+      normalized.push(normalizeHttpOptions(requests[i], false));
+    }
+    var payload = { requests: normalized };
+    if (maxConcurrency !== undefined) payload.maxConcurrency = Number(maxConcurrency);
+    return nativeCall("http.batch", payload);
+  };
+
+  host.cookie = Object.create(null);
+  host.cookie.get = function (domain) { return nativeCall("cookie.get", { domain: String(domain) }); };
+  host.cookie.set = function (domain, name, value) {
+    return nativeCall("cookie.set", { domain: String(domain), name: String(name), value: String(value) });
+  };
+  host.cookie.remove = function (domain, name) {
+    return nativeCall("cookie.remove", { domain: String(domain), name: String(name) });
+  };
+  host.cookie.clear = function (domain) {
+    return nativeCall("cookie.clear", domain === undefined || domain === null ? null : { domain: String(domain) });
   };
 
   /** Coarse-grained whole-file download: returns {file, bytes, status,...}. Never a byte callback. */
@@ -169,12 +226,21 @@
   host.crypto.digest = function (algorithm, data) {
     return nativeCall("crypto.digest", { algorithm: String(algorithm), data: encodeBytes(data, "crypto.digest data") });
   };
+  host.crypto.md5 = function (data) {
+    return host.crypto.digest("MD5", data).hex;
+  };
+  host.crypto.sha256 = function (data) {
+    return host.crypto.digest("SHA-256", data).hex;
+  };
   host.crypto.hmac = function (algorithm, key, data) {
     return nativeCall("crypto.hmac", {
       algorithm: String(algorithm),
       key: encodeBytes(key, "crypto.hmac key"),
       data: encodeBytes(data, "crypto.hmac data"),
     });
+  };
+  host.crypto.hmacSha256 = function (key, data) {
+    return host.crypto.hmac("HmacSHA256", key, data).hex;
   };
   host.crypto.randomBytes = function (length) {
     return nativeCall("crypto.randomBytes", { length: Number(length) });
@@ -190,6 +256,55 @@
   };
   host.crypto.hexDecode = function (text) {
     return nativeCall("crypto.hex", { mode: "decode", text: String(text) });
+  };
+  host.crypto.base64DecodeText = function (text) {
+    return nativeCall("crypto.base64DecodeText", { text: String(text) }).text;
+  };
+  host.crypto.utf8Encode = function (text) {
+    return nativeCall("crypto.utf8", { mode: "encode", text: String(text) }).base64;
+  };
+  host.crypto.utf8Decode = function (base64) {
+    return nativeCall("crypto.utf8", { mode: "decode", base64: String(base64) }).text;
+  };
+  host.crypto.urlEncode = function (text) {
+    return nativeCall("crypto.url", { mode: "encode", text: String(text) }).text;
+  };
+  host.crypto.urlDecode = function (text) {
+    return nativeCall("crypto.url", { mode: "decode", text: String(text) }).text;
+  };
+  host.crypto.aesGcmEncrypt = function (keyBase64, ivBase64, dataBase64, aadBase64) {
+    var p = { mode: "encrypt", keyBase64: String(keyBase64), ivBase64: String(ivBase64), dataBase64: String(dataBase64) };
+    if (aadBase64 !== undefined && aadBase64 !== null) p.aadBase64 = String(aadBase64);
+    return nativeCall("crypto.aesGcm", p).base64;
+  };
+  host.crypto.aesGcmDecrypt = function (keyBase64, ivBase64, dataBase64, aadBase64) {
+    var p = { mode: "decrypt", keyBase64: String(keyBase64), ivBase64: String(ivBase64), dataBase64: String(dataBase64) };
+    if (aadBase64 !== undefined && aadBase64 !== null) p.aadBase64 = String(aadBase64);
+    return nativeCall("crypto.aesGcm", p).base64;
+  };
+  host.crypto.aesCbcEncrypt = function (keyBase64, ivBase64, dataBase64) {
+    return nativeCall("crypto.aesCbc", { mode: "encrypt", keyBase64: String(keyBase64), ivBase64: String(ivBase64), dataBase64: String(dataBase64) }).base64;
+  };
+  host.crypto.aesCbcDecrypt = function (keyBase64, ivBase64, dataBase64) {
+    return nativeCall("crypto.aesCbc", { mode: "decrypt", keyBase64: String(keyBase64), ivBase64: String(ivBase64), dataBase64: String(dataBase64) }).base64;
+  };
+
+  host.account = Object.create(null);
+  host.account.list = function () { return nativeCall("account.list", null); };
+  host.account.getActive = function () { return nativeCall("account.getActive", null); };
+  host.account.getSecret = function (accountId, key) {
+    return nativeCall("account.getSecret", { accountId: String(accountId), key: String(key) });
+  };
+  host.account.saveAccount = function (accountId, meta, secrets, setActive) {
+    var p = { accountId: String(accountId), meta: meta || {}, secrets: secrets || {} };
+    if (setActive !== undefined) p.setActive = Boolean(setActive);
+    return nativeCall("account.save", p);
+  };
+  host.account.setActive = function (accountId) {
+    return nativeCall("account.setActive", { accountId: String(accountId) });
+  };
+  host.account.removeAccount = function (accountId) {
+    return nativeCall("account.remove", { accountId: String(accountId) });
   };
 
   function encodeBytes(data, label) {
@@ -246,6 +361,13 @@
   host.storage.set = function (key, value) { return nativeCall("storage.set", { key: String(key), value: value === undefined ? null : value }); };
   host.storage.remove = function (key) { return nativeCall("storage.remove", { key: String(key) }); };
   host.storage.keys = function () { return nativeCall("storage.keys", null); };
+
+  host.secrets = Object.create(null);
+  host.secrets.get = function (key) { return nativeCall("secrets.get", { key: String(key) }); };
+  host.secrets.set = function (key, value) { return nativeCall("secrets.set", { key: String(key), value: String(value) }); };
+  host.secrets.remove = function (key) { return nativeCall("secrets.remove", { key: String(key) }); };
+  host.secrets.keys = function () { return nativeCall("secrets.keys", null); };
+  host.secrets.available = function () { return nativeCall("secrets.available", null); };
 
   host.env = Object.create(null);
   host.env.get = function (name) { return nativeCall("env.get", { name: String(name) }); };
@@ -334,10 +456,171 @@
     return requirements;
   };
 
+  /**
+   * ABI v2 version negotiation & capability discovery.
+   * Throws coded `unsupported` or `permission` error when minimum requirements cannot be met.
+   */
+  plugin.negotiate = function (spec) {
+    spec = spec || {};
+    var caps = host.capabilities();
+    var minApi = spec.minApi !== undefined ? Number(spec.minApi) : 1;
+    var maxApi = spec.maxApi !== undefined ? Number(spec.maxApi) : ABI_MAJOR;
+    if (isNaN(minApi) || isNaN(maxApi) || minApi < 1 || minApi > maxApi) {
+      var vErr = new Error("invalid negotiate range: minApi=" + spec.minApi + ", maxApi=" + spec.maxApi);
+      vErr.code = "validation";
+      throw vErr;
+    }
+    var supported = caps.supportedMajors || [ABI_MAJOR];
+    var matchedMajor = null;
+    for (var i = supported.length - 1; i >= 0; i--) {
+      var v = Number(supported[i]);
+      if (v >= minApi && v <= maxApi) { matchedMajor = v; break; }
+    }
+    if (matchedMajor === null) {
+      var err = new Error("ABI version negotiation failed: required [" + minApi + ".." + maxApi + "], host supports " + JSON.stringify(supported));
+      err.code = "unsupported";
+      throw err;
+    }
+    var grantedList = caps.granted || [];
+    var grantedSet = Object.create(null);
+    for (var g = 0; g < grantedList.length; g++) grantedSet[String(grantedList[g]).toLowerCase()] = true;
+    var reqCaps = spec.requiredCapabilities || [];
+    var normalizedReq = [];
+    var missingReq = [];
+    for (var r = 0; r < reqCaps.length; r++) {
+      var name = String(reqCaps[r]).trim().toLowerCase();
+      if (!name) continue;
+      normalizedReq.push(name);
+      if (!grantedSet[name]) missingReq.push(name);
+    }
+    if (missingReq.length > 0) {
+      var pErr = new Error("missing required capabilities: " + missingReq.join(", "));
+      pErr.code = "permission";
+      throw pErr;
+    }
+    // Commit requirements only after all checks succeed.
+    requirements.abiMajor = matchedMajor;
+    for (var k = 0; k < normalizedReq.length; k++) {
+      if (requirements.permissions.indexOf(normalizedReq[k]) < 0) {
+        requirements.permissions.push(normalizedReq[k]);
+      }
+    }
+    var optCaps = spec.optionalCapabilities || [];
+    var missingOpt = [];
+    for (var o = 0; o < optCaps.length; o++) {
+      var oname = String(optCaps[o]).trim().toLowerCase();
+      if (oname && !grantedSet[oname]) missingOpt.push(oname);
+    }
+    return { abiMajor: matchedMajor, abiVersion: caps.abiVersion, platform: caps.platform, granted: grantedList.slice(), missingOptional: missingOpt };
+  };
+
+  /** ABI v2 Engine Component Layers */
+  plugin.registerResolverLayer = function (impl) {
+    if (!impl || typeof impl.resolve !== "function") throw new Error("registerResolverLayer expects resolve()");
+    var dispatch = function (payload) {
+      var op = payload && payload.op;
+      if (op === "resolveBatch") {
+        return typeof impl.resolveBatch === "function" ? impl.resolveBatch(payload.inputs || []) : null;
+      }
+      if (op === "refreshUrl") {
+        return typeof impl.refreshUrl === "function" ? impl.refreshUrl(payload.ctx || {}) : null;
+      }
+      return impl.resolve(payload ? payload.input : "");
+    };
+    return register("resolverLayer", dispatch, optionsFor(impl, { matchPatterns: impl.matchPatterns || [] }));
+  };
+
+  plugin.registerRequestLayer = function (impl) {
+    var fn = impl && (impl.beforeRequest || impl.prepare || impl.evaluate || impl.fn);
+    if (typeof fn !== "function") throw new Error("registerRequestLayer expects beforeRequest()/prepare()");
+    return register("requestLayer", function (p) { return fn.call(impl, p || {}); }, optionsFor(impl, { matchDomains: impl.matchDomains || impl.domains || [] }));
+  };
+
+  plugin.registerStrategyLayer = function (impl) {
+    if (!impl || typeof impl !== "object") throw new Error("registerStrategyLayer expects an object");
+    var dispatch = function (payload) {
+      var phase = payload && payload.phase;
+      if (phase === "init" && typeof impl.onInit === "function") return impl.onInit(payload);
+      if (phase === "http_error" && typeof impl.onHttpError === "function") return impl.onHttpError(payload);
+      if (phase === "slow_tail" && typeof impl.onSlowTail === "function") return impl.onSlowTail(payload);
+      if (typeof impl.evaluate === "function") return impl.evaluate(payload);
+      return null;
+    };
+    return register("strategyLayer", dispatch, optionsFor(impl, { matchDomains: impl.matchDomains || impl.domains || [] }));
+  };
+
+  plugin.registerPostProcessLayer = function (impl) {
+    var fn = impl && (impl.afterDownload || impl.process || impl.evaluate || impl.fn);
+    if (typeof fn !== "function") throw new Error("registerPostProcessLayer expects afterDownload()/process()");
+    return register("postProcessLayer", function (p) { return fn.call(impl, p || {}); }, optionsFor(impl, { matchExtensions: impl.matchExtensions || [] }));
+  };
+
+  /** ABI v2 First-class CloudProvider plugin */
+  plugin.registerCloudProvider = function (spec) {
+    if (!spec || typeof spec !== "object" || !spec.id || !spec.name) {
+      throw new Error("registerCloudProvider expects { id, name, ... }");
+    }
+    var dispatch = function (payload) {
+      var op = payload && payload.op;
+      var args = (payload && payload.args) || {};
+      var fn = op && typeof spec[op] === "function" ? spec[op] : null;
+      if (!fn) {
+        var err = new Error("provider '" + spec.id + "' does not implement '" + op + "'");
+        err.code = "unsupported";
+        throw err;
+      }
+      return fn(args);
+    };
+    return register("cloudProvider", dispatch, optionsFor(spec, {
+      id: String(spec.id),
+      name: String(spec.name),
+      icon: spec.icon ? String(spec.icon) : "",
+      matchPatterns: spec.matchPatterns || [],
+      capabilities: spec.capabilities || [],
+      loginSpec: spec.loginSpec || {}
+    }));
+  };
+
+  /** ABI v2 Controlled WebView UserScript */
+  plugin.registerWebViewScript = function (spec) {
+    if (!spec || typeof spec !== "object" || !spec.script) {
+      throw new Error("registerWebViewScript expects { matches, script, ... }");
+    }
+    var cb = typeof spec.onBridgeMessage === "function"
+      ? function (payload) { return spec.onBridgeMessage(payload || {}); }
+      : null;
+    return register("webViewScript", cb, optionsFor(spec, {
+      id: spec.id ? String(spec.id) : (plugin.id + ".wv"),
+      matches: spec.matches || [],
+      runAt: spec.runAt ? String(spec.runAt) : "document-end",
+      script: String(spec.script)
+    }));
+  };
+
+  /** ABI v2 Declarative YunUI RenderIR UI Panel */
+  plugin.registerUiPanel = function (spec) {
+    if (!spec || typeof spec !== "object" || typeof spec.render !== "function") {
+      throw new Error("registerUiPanel expects { slot, title, render(state), onAction?(event) }");
+    }
+    var dispatch = function (payload) {
+      var op = payload && payload.op;
+      if (op === "onAction") {
+        return typeof spec.onAction === "function" ? spec.onAction(payload.event || {}) : null;
+      }
+      return spec.render((payload && payload.state) || {});
+    };
+    return register("uiPanel", dispatch, optionsFor(spec, {
+      id: spec.id ? String(spec.id) : (plugin.id + ".panel"),
+      slot: spec.slot ? String(spec.slot) : "settings",
+      title: spec.title ? String(spec.title) : (plugin.name || plugin.id || "插件面板")
+    }));
+  };
+
   /** Link parser: (raw string) -> array of request descriptors | null. */
   plugin.registerParser = function (impl) {
     return register("parser", requireMethod(impl, "parse", "registerParser"), optionsFor(impl));
   };
+  plugin.registerLinkParser = plugin.registerParser;
 
   /** Task pre-hook: (request descriptor) -> request descriptor | same input. */
   plugin.registerTaskPreHook = function (impl) {

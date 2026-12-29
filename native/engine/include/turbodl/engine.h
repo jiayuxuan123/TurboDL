@@ -233,6 +233,30 @@ TD_API int32_t td_engine_set_speed_limit(td_engine*, uint64_t bytes_per_second);
 TD_API int32_t td_engine_set_max_active_tasks(td_engine*, uint32_t max_active_tasks);
 /* Dynamically set or clear (0) a per-task download speed limit in bytes/sec on an existing task. */
 TD_API int32_t td_task_set_speed_limit(td_engine*, td_task_id, uint64_t bytes_per_second);
+
+/* Low-frequency runtime policy update mask for pluggable engine strategy layers.
+ * Applied safely on the reactor control path without adding callbacks or hot-path overhead. */
+enum td_policy_mask {
+    TD_POLICY_CONNECTIONS    = 1u << 0,
+    TD_POLICY_REQUEST_WINDOW = 1u << 1,
+    TD_POLICY_TRANSFER_FLAGS = 1u << 2,
+    TD_POLICY_HTTP_VERSION   = 1u << 3,
+    TD_POLICY_SPEED_LIMIT    = 1u << 4,
+    TD_POLICY_RETRY_DELAY_MS = 1u << 5
+};
+typedef struct td_task_policy_update {
+    uint32_t struct_size;
+    uint32_t abi_version;
+    uint32_t mask;
+    uint32_t connections;
+    uint64_t request_window_bytes;
+    uint32_t transfer_flags;
+    uint32_t http_version;
+    uint64_t speed_limit_bytes_per_second;
+    uint32_t retry_delay_ms;
+    uint32_t reserved;
+} td_task_policy_update;
+TD_API int32_t td_task_apply_policy(td_engine*, td_task_id, const td_task_policy_update*);
 /* Caller supplies an HTTP(S) URL in the options. Validate the file against
  * an ED2K link before completion. Embedded peer addresses are never dialed. */
 TD_API int32_t td_ed2k_http_submit(td_engine*, const char* link, const td_task_options*, td_task_id* out);

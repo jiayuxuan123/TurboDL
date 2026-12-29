@@ -254,7 +254,39 @@ class NativeTransferClient(
     fun resume(taskId: Long) = NativeBridge.nControl(activeHandle(),taskId,2)
     fun cancel(taskId: Long) = NativeBridge.nControl(activeHandle(),taskId,3)
     fun networkChanged() = NativeBridge.nNetworkChanged(activeHandle())
+    data class TaskPolicyUpdate(
+        val connections: Int? = null,
+        val requestWindowBytes: Long? = null,
+        val transferFlags: Int? = null,
+        val httpVersion: Int? = null,
+        val speedLimitBytesPerSecond: Long? = null,
+        val retryDelayMs: Int? = null,
+    )
+
     fun setSpeedLimit(bytesPerSecond: Long) = NativeBridge.nSetSpeedLimit(activeHandle(),bytesPerSecond)
+    fun setMaxActiveTasks(maxActiveTasks: Int) = NativeBridge.nSetMaxActiveTasks(activeHandle(), maxActiveTasks)
+    fun setTaskSpeedLimit(taskId: Long, bytesPerSecond: Long) = NativeBridge.nSetTaskSpeedLimit(activeHandle(), taskId, bytesPerSecond)
+    fun applyTaskPolicy(taskId: Long, update: TaskPolicyUpdate) {
+        var mask = 0
+        if (update.connections != null) mask = mask or 1
+        if (update.requestWindowBytes != null) mask = mask or 2
+        if (update.transferFlags != null) mask = mask or 4
+        if (update.httpVersion != null) mask = mask or 8
+        if (update.speedLimitBytesPerSecond != null) mask = mask or 16
+        if (update.retryDelayMs != null) mask = mask or 32
+        if (mask == 0) return
+        NativeBridge.nApplyTaskPolicy(
+            activeHandle(),
+            taskId,
+            mask,
+            update.connections ?: 0,
+            update.requestWindowBytes ?: 0L,
+            update.transferFlags ?: 0,
+            update.httpVersion ?: 0,
+            update.speedLimitBytesPerSecond ?: 0L,
+            update.retryDelayMs ?: 0,
+        )
+    }
     fun forget(taskId: Long) = NativeBridge.nForget(activeHandle(),taskId)
     fun replaceSource(taskId: Long,url: String,headers: Map<String,String> = emptyMap()) {
         val entries=headers.entries.toList()

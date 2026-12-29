@@ -84,13 +84,43 @@ internal class JsHost(
     private val nextTimerId = AtomicLong(1)
 
     override fun dispatch(path: String, payloadJson: String?): Any? = when (path) {
+        "host.capabilities" -> mapOf(
+            "abiMajor" to JsAbi.ABI_MAJOR.toLong(),
+            "abiVersion" to JsAbi.ABI_VERSION,
+            "supportedMajors" to JsAbi.SUPPORTED_ABI_MAJORS.sorted().map { it.toLong() },
+            "platform" to if (System.getProperty("java.vm.name", "").contains("Dalvik", ignoreCase = true) ||
+                System.getProperty("java.vendor", "").contains("Android", ignoreCase = true)
+            ) "android" else "jvm",
+            "available" to JsCapability.entries.map { it.jsName }.sorted(),
+            "granted" to config.permissions.map { it.jsName }.sorted(),
+        )
         "http.request" -> {
             requireCapability(JsCapability.HTTP, "host.http.request")
             http.request(payloadJson)
         }
+        "http.batch" -> {
+            requireCapability(JsCapability.HTTP, "host.http.batch")
+            http.batch(payloadJson)
+        }
         "http.downloadToFile" -> {
             requireCapability(JsCapability.HTTP, "host.http.downloadToFile")
             http.downloadToFile(payloadJson)
+        }
+        "cookie.get" -> {
+            requireCapability(JsCapability.HTTP, "host.cookie.get")
+            environment.cookieGet(payloadJson)
+        }
+        "cookie.set" -> {
+            requireCapability(JsCapability.HTTP, "host.cookie.set")
+            environment.cookieSet(payloadJson)
+        }
+        "cookie.remove" -> {
+            requireCapability(JsCapability.HTTP, "host.cookie.remove")
+            environment.cookieRemove(payloadJson)
+        }
+        "cookie.clear" -> {
+            requireCapability(JsCapability.HTTP, "host.cookie.clear")
+            environment.cookieClear(payloadJson)
         }
         "crypto.digest" -> {
             requireCapability(JsCapability.CRYPTO, "host.crypto")
@@ -108,9 +138,53 @@ internal class JsHost(
             requireCapability(JsCapability.CRYPTO, "host.crypto")
             crypto.base64(payloadJson)
         }
+        "crypto.base64DecodeText" -> {
+            requireCapability(JsCapability.CRYPTO, "host.crypto")
+            crypto.base64DecodeText(payloadJson)
+        }
         "crypto.hex" -> {
             requireCapability(JsCapability.CRYPTO, "host.crypto")
             crypto.hex(payloadJson)
+        }
+        "crypto.utf8" -> {
+            requireCapability(JsCapability.CRYPTO, "host.crypto")
+            crypto.utf8(payloadJson)
+        }
+        "crypto.url" -> {
+            requireCapability(JsCapability.CRYPTO, "host.crypto")
+            crypto.urlCodec(payloadJson)
+        }
+        "crypto.aesGcm" -> {
+            requireCapability(JsCapability.CRYPTO, "host.crypto")
+            crypto.aesGcm(payloadJson)
+        }
+        "crypto.aesCbc" -> {
+            requireCapability(JsCapability.CRYPTO, "host.crypto")
+            crypto.aesCbc(payloadJson)
+        }
+        "account.list" -> {
+            requireCapability(JsCapability.ACCOUNT, "host.account")
+            environment.accountList()
+        }
+        "account.getActive" -> {
+            requireCapability(JsCapability.ACCOUNT, "host.account")
+            environment.accountGetActive()
+        }
+        "account.getSecret" -> {
+            requireCapability(JsCapability.ACCOUNT, "host.account")
+            environment.accountGetSecret(payloadJson)
+        }
+        "account.save" -> {
+            requireCapability(JsCapability.ACCOUNT, "host.account")
+            environment.accountSave(payloadJson)
+        }
+        "account.setActive" -> {
+            requireCapability(JsCapability.ACCOUNT, "host.account")
+            environment.accountSetActive(payloadJson)
+        }
+        "account.remove" -> {
+            requireCapability(JsCapability.ACCOUNT, "host.account")
+            environment.accountRemove(payloadJson)
         }
         "time.now" -> {
             requireCapability(JsCapability.TIME, "host.time")
@@ -314,6 +388,15 @@ internal class JsHost(
         if (capability !in config.permissions) {
             throw JsPermissionException(
                 "$jsApi needs the '${capability.jsName}' capability; the JS loader grants " +
+                    config.permissions.joinToString(",") { it.jsName },
+            )
+        }
+    }
+
+    private fun requireAnyCapability(capabilities: Set<JsCapability>, jsApi: String) {
+        if (capabilities.none { it in config.permissions }) {
+            throw JsPermissionException(
+                "$jsApi needs one of [${capabilities.joinToString("|") { it.jsName }}]; the JS loader grants " +
                     config.permissions.joinToString(",") { it.jsName },
             )
         }
