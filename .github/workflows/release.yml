@@ -79,7 +79,7 @@ jobs:
           TD_VER: ${{ inputs.version }}
         run: |
           cmake -S native/engine -B "$RUNNER_TEMP/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DTD_USE_SYSTEM_DEPS=ON -DTD_ENABLE_BITTORRENT=ON -DTD_ENABLE_MEDIA=ON \
+            -DTD_USE_SYSTEM_DEPS=ON -DTD_ENABLE_BITTORRENT=OFF -DTD_ENABLE_MEDIA=ON \
             -DTD_BUILD_CLI=ON -DBUILD_TESTING=ON
           cmake --build "$RUNNER_TEMP/build" --parallel "$(nproc)"
           ctest --test-dir "$RUNNER_TEMP/build" --output-on-failure
@@ -114,7 +114,7 @@ jobs:
           TD_VER: ${{ inputs.version }}
         run: |
           cmake -S native/engine -B "$RUNNER_TEMP/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DTD_USE_SYSTEM_DEPS=ON -DTD_ENABLE_BITTORRENT=ON -DTD_ENABLE_MEDIA=ON \
+            -DTD_USE_SYSTEM_DEPS=ON -DTD_ENABLE_BITTORRENT=OFF -DTD_ENABLE_MEDIA=ON \
             -DTD_BUILD_CLI=ON -DBUILD_TESTING=ON
           cmake --build "$RUNNER_TEMP/build" --parallel "$(nproc)"
           ctest --test-dir "$RUNNER_TEMP/build" --output-on-failure
@@ -130,7 +130,7 @@ jobs:
 
   build-macos-arm64:
     name: macOS arm64 Native Engine
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -333,9 +333,10 @@ jobs:
           OUT="$RUNNER_TEMP/dist/libturbodl_engine-${ABI}.so"
           "$BIN/llvm-strip" --strip-unneeded -o "$OUT" "$RUNNER_TEMP/b-engine/libturbodl_engine.so"
 
-          # Verify 16 KiB ELF LOAD segment alignment and JNI export
+          # Verify 16 KiB ELF LOAD segment alignment and JNI export (avoid SIGPIPE under pipefail)
           "$BIN/llvm-readelf" --wide --program-headers "$OUT" | awk '/^\s*LOAD\s+/ { align=$NF; sub(/^0x/, "", align); if (strtonum("0x" align) < 16384) { print "BAD ALIGN: " $0; exit 1 } }'
-          "$BIN/llvm-readelf" --wide --dyn-syms "$OUT" | grep -q 'Java_dev_turbodl_nativebridge_NativeBridge_nCapabilities'
+          "$BIN/llvm-readelf" --wide --dyn-syms "$OUT" > "$RUNNER_TEMP/syms.txt"
+          grep -q 'Java_dev_turbodl_nativebridge_NativeBridge_nCapabilities' "$RUNNER_TEMP/syms.txt"
           ls -lh "$OUT"
       - uses: actions/upload-artifact@v4
         with:
