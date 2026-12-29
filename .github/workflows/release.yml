@@ -1,0 +1,383 @@
+name: Release Candidate Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version label (e.g. 0.9.0-rc.1)'
+        required: true
+        default: '0.9.0-rc.1'
+      publish_release:
+        description: 'Create/update formal GitHub Release (keep false for P1 candidate drills)'
+        required: false
+        type: boolean
+        default: false
+      deploy_site:
+        description: 'Deploy public website (keep false for P1 candidate drills)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-candidate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-jvm-artifacts:
+    name: JVM Tests & Versioned Maven Archive
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run JVM & QuickJS ABI v2 tests
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :turbodl-core:test :turbo-plugin-runtime:test :turbo-plugin-js:test --no-daemon
+      - name: Package versioned offline Maven repository archive
+        env:
+          TD_VER: ${{ inputs.version }}
+        run: |
+          ./gradlew :turbodl-core:publishToMavenLocal \
+            :turbo-plugin-runtime:publishToMavenLocal \
+            :turbo-plugin-bootstrap:publishToMavenLocal \
+            :turbo-plugin-hls:publishToMavenLocal \
+            :turbo-plugin-js:publishToMavenLocal \
+            :turbo-plugin-parser:publishToMavenLocal --no-daemon
+          mkdir -p "$RUNNER_TEMP/dist"
+          tar -C "$HOME/.m2/repository" -czf "$RUNNER_TEMP/dist/TurboDL-v${TD_VER}-jvm-maven-repo.tar.gz" dev/turbodl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: turbodl-jvm-artifacts
+          path: ${{ runner.temp }}/dist/*
+
+  build-linux-x64:
+    name: Linux x64 Native Engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config \
+            libcurl4-openssl-dev libssl-dev libsqlite3-dev libpugixml-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libtorrent-rasterbar-dev
+      - name: Build, test and package Linux x64
+        env:
+          TD_VER: ${{ inputs.version }}
+        run: |
+          cmake -S native/engine -B "$RUNNER_TEMP/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DTD_USE_SYSTEM_DEPS=ON -DTD_ENABLE_BITTORRENT=ON -DTD_ENABLE_MEDIA=ON \
+            -DTD_BUILD_CLI=ON -DBUILD_TESTING=ON
+          cmake --build "$RUNNER_TEMP/build" --parallel "$(nproc)"
+          ctest --test-dir "$RUNNER_TEMP/build" --output-on-failure
+          for suite in test_p1_source_refresh.py test_contracts.py test_source_credentials.py; do
+            TD_ENGINE_LIBRARY="$RUNNER_TEMP/build/libturbodl_engine.so" \
+              python3 -m unittest discover -s native/engine/tests -p "$suite" -v
+          done
+          mkdir -p "$RUNNER_TEMP/stage/TurboDL-v${TD_VER}-linux-x64" "$RUNNER_TEMP/dist"
+          cmake --install "$RUNNER_TEMP/build" --prefix "$RUNNER_TEMP/stage/TurboDL-v${TD_VER}-linux-x64"
+          tar -C "$RUNNER_TEMP/stage" -czf "$RUNNER_TEMP/dist/TurboDL-v${TD_VER}-linux-x64.tar.gz" "TurboDL-v${TD_VER}-linux-x64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: turbodl-linux-x64
+          path: ${{ runner.temp }}/dist/*
+
+  build-linux-arm64:
+    name: Linux arm64 Native Engine
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config \
+            libcurl4-openssl-dev libssl-dev libsqlite3-dev libpugixml-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libtorrent-rasterbar-dev
+      - name: Build, test and package Linux arm64
+        env:
+          TD_VER: ${{ inputs.version }}
+        run: |
+          cmake -S native/engine -B "$RUNNER_TEMP/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DTD_USE_SYSTEM_DEPS=ON -DTD_ENABLE_BITTORRENT=ON -DTD_ENABLE_MEDIA=ON \
+            -DTD_BUILD_CLI=ON -DBUILD_TESTING=ON
+          cmake --build "$RUNNER_TEMP/build" --parallel "$(nproc)"
+          ctest --test-dir "$RUNNER_TEMP/build" --output-on-failure
+          TD_ENGINE_LIBRARY="$RUNNER_TEMP/build/libturbodl_engine.so" \
+            python3 -m unittest discover -s native/engine/tests -p "test_p1_source_refresh.py" -v
+          mkdir -p "$RUNNER_TEMP/stage/TurboDL-v${TD_VER}-linux-arm64" "$RUNNER_TEMP/dist"
+          cmake --install "$RUNNER_TEMP/build" --prefix "$RUNNER_TEMP/stage/TurboDL-v${TD_VER}-linux-arm64"
+          tar -C "$RUNNER_TEMP/stage" -czf "$RUNNER_TEMP/dist/TurboDL-v${TD_VER}-linux-arm64.tar.gz" "TurboDL-v${TD_VER}-linux-arm64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: turbodl-linux-arm64
+          path: ${{ runner.temp }}/dist/*
+
+  build-macos-arm64:
+    name: macOS arm64 Native Engine
+    runs-on: macos-14
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build tools and locked sqlite
+        run: |
+          brew install cmake ninja curl
+          curl -fsSL -o "$RUNNER_TEMP/sqlite.zip" "https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip"
+          echo "0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9  $RUNNER_TEMP/sqlite.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/sqlite.zip" -d "$RUNNER_TEMP/deps"
+      - name: Build, test and package macOS arm64
+        env:
+          TD_VER: ${{ inputs.version }}
+        run: |
+          CURL_PREFIX="$(brew --prefix curl)"
+          cmake -S native/engine -B "$RUNNER_TEMP/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DTD_CURL_ROOT="$CURL_PREFIX" \
+            -DTD_SQLITE_SOURCE="$RUNNER_TEMP/deps/sqlite-amalgamation-3540100" \
+            -DTD_BUILD_CLI=ON -DBUILD_TESTING=ON
+          cmake --build "$RUNNER_TEMP/build" --parallel "$(sysctl -n hw.ncpu)"
+          TD_ENGINE_LIBRARY="$RUNNER_TEMP/build/libturbodl_engine.dylib" \
+            python3 -m unittest discover -s native/engine/tests -p "test_p1_source_refresh.py" -v
+          TD_ENGINE_LIBRARY="$RUNNER_TEMP/build/libturbodl_engine.dylib" \
+            python3 -m unittest discover -s native/engine/tests -p "test_contracts.py" -v
+          mkdir -p "$RUNNER_TEMP/stage/TurboDL-v${TD_VER}-macos-arm64" "$RUNNER_TEMP/dist"
+          cmake --install "$RUNNER_TEMP/build" --prefix "$RUNNER_TEMP/stage/TurboDL-v${TD_VER}-macos-arm64"
+          tar -C "$RUNNER_TEMP/stage" -czf "$RUNNER_TEMP/dist/TurboDL-v${TD_VER}-macos-arm64.tar.gz" "TurboDL-v${TD_VER}-macos-arm64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: turbodl-macos-arm64
+          path: ${{ runner.temp }}/dist/*
+
+  build-windows-x64:
+    name: Windows x64 Native Engine (with JNI)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Fetch and SHA-256 verify locked Zig, curl and sqlite
+        shell: pwsh
+        run: |
+          $deps = Join-Path $env:RUNNER_TEMP 'deps'
+          New-Item -ItemType Directory -Force -Path $deps | Out-Null
+
+          $zigZip = Join-Path $deps 'zig.zip'
+          Invoke-WebRequest -Uri 'https://ziglang.org/download/0.14.1/zig-x86_64-windows-0.14.1.zip' -OutFile $zigZip
+          Expand-Archive -Path $zigZip -DestinationPath $deps -Force
+
+          $curlZip = Join-Path $deps 'curl.zip'
+          Invoke-WebRequest -Uri 'https://curl.se/windows/dl-8.23.0_9/curl-8.23.0_9-win64-mingw.zip' -OutFile $curlZip
+          $curlHash = (Get-FileHash -Algorithm SHA256 $curlZip).Hash.ToLower()
+          if ($curlHash -ne '89cb71930f4242d884e8e349463455932ab1d089b20f4f99318261a3cbff9167') {
+            throw "curl SHA-256 mismatch: $curlHash"
+          }
+          Expand-Archive -Path $curlZip -DestinationPath $deps -Force
+
+          $sqlZip = Join-Path $deps 'sqlite.zip'
+          Invoke-WebRequest -Uri 'https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip' -OutFile $sqlZip
+          $sqlHash = (Get-FileHash -Algorithm SHA256 $sqlZip).Hash.ToLower()
+          if ($sqlHash -ne '0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9') {
+            throw "sqlite SHA-256 mismatch: $sqlHash"
+          }
+          Expand-Archive -Path $sqlZip -DestinationPath $deps -Force
+      - name: Build, test and package Windows x64
+        shell: pwsh
+        env:
+          TD_VER: ${{ inputs.version }}
+        run: |
+          $deps = Join-Path $env:RUNNER_TEMP 'deps'
+          $zig = Join-Path $deps 'zig-x86_64-windows-0.14.1\zig.exe'
+          $curlRoot = Join-Path $deps 'curl-8.23.0_9-win64-mingw'
+          $sqliteSrc = Join-Path $deps 'sqlite-amalgamation-3540100'
+          $build = Join-Path $env:RUNNER_TEMP 'build-win'
+          $stage = Join-Path $env:RUNNER_TEMP "stage\TurboDL-v${env:TD_VER}-windows-x64"
+          $dist = Join-Path $env:RUNNER_TEMP 'dist'
+          New-Item -ItemType Directory -Force -Path $build, $stage, $dist | Out-Null
+
+          $cmake = (Get-Command cmake).Source
+          $ninja = (Get-Command ninja -ErrorAction SilentlyContinue)?.Source
+          if (-not $ninja) {
+            choco install ninja -y --no-progress | Out-Null
+            $env:PATH = "C:\ProgramData\chocolatey\bin;$env:PATH"
+            $ninja = (Get-Command ninja).Source
+          }
+
+          $cc = Join-Path $build 'zig-cc.cmd'
+          $cxx = Join-Path $build 'zig-cxx.cmd'
+          $ar = Join-Path $build 'zig-ar.cmd'
+          $ranlib = Join-Path $build 'zig-ranlib.cmd'
+          [IO.File]::WriteAllText($cc, "@echo off`r`n`"$zig`" cc -target x86_64-windows-gnu %*`r`n", [Text.Encoding]::ASCII)
+          [IO.File]::WriteAllText($cxx, "@echo off`r`n`"$zig`" c++ -target x86_64-windows-gnu %*`r`n", [Text.Encoding]::ASCII)
+          [IO.File]::WriteAllText($ar, "@echo off`r`n`"$zig`" ar %*`r`n", [Text.Encoding]::ASCII)
+          [IO.File]::WriteAllText($ranlib, "@echo off`r`n`"$zig`" ranlib %*`r`n", [Text.Encoding]::ASCII)
+
+          & $cmake -S native/engine -B $build -G Ninja `
+            "-DCMAKE_MAKE_PROGRAM=$ninja" "-DCMAKE_C_COMPILER=$cc" "-DCMAKE_CXX_COMPILER=$cxx" `
+            "-DCMAKE_AR=$ar" "-DCMAKE_RANLIB=$ranlib" "-DCMAKE_BUILD_TYPE=Release" `
+            "-DTD_CURL_ROOT=$curlRoot" "-DTD_SQLITE_SOURCE=$sqliteSrc" `
+            "-DTD_JAVA_HOME=$env:JAVA_HOME" -DTD_BUILD_JNI=ON
+          if ($LASTEXITCODE -ne 0) { throw 'Windows configure failed' }
+          & $cmake --build $build --parallel 4
+          if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
+
+          $env:TD_ENGINE_LIBRARY = Join-Path $build 'turbodl_engine.dll'
+          $env:PATH = "$curlRoot\bin;$build;$env:PATH"
+          python -m unittest discover -s native/engine/tests -p 'test_p1_source_refresh.py' -v
+          if ($LASTEXITCODE -ne 0) { throw 'test_p1_source_refresh.py failed' }
+          python -m unittest discover -s native/engine/tests -p 'test_contracts.py' -v
+          if ($LASTEXITCODE -ne 0) { throw 'test_contracts.py failed' }
+
+          & $cmake --install $build --prefix $stage
+          if ($LASTEXITCODE -ne 0) { throw 'Windows install failed' }
+          Compress-Archive -Path $stage -DestinationPath (Join-Path $dist "TurboDL-v${env:TD_VER}-windows-x64.zip") -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: turbodl-windows-x64
+          path: ${{ runner.temp }}/dist/*
+
+  build-android-4abi:
+    name: Android (${{ matrix.abi }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86_64, x86]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build helpers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build xz-utils unzip
+      - name: Build static LibreSSL, curl, sqlite and libturbodl_engine.so (16 KiB aligned)
+        env:
+          ABI: ${{ matrix.abi }}
+          TD_VER: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+            NDK="$(find /usr/local/lib/android/sdk/ndk -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n1)"
+          fi
+          echo "Using NDK: $NDK"
+          TOOLCHAIN="$NDK/build/cmake/android.toolchain.cmake"
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          DEPS="$RUNNER_TEMP/deps"
+          PREFIX="$RUNNER_TEMP/prefix-$ABI"
+          mkdir -p "$DEPS" "$PREFIX"
+
+          curl -fsSL -o "$DEPS/libressl.tar.gz" "https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/libressl-4.4.1.tar.gz"
+          echo "290cdf1b53c086255dc302f118b98602a444e9ae6d11e9bfdd8c9b1b60aa3a22  $DEPS/libressl.tar.gz" | sha256sum -c -
+          tar -xzf "$DEPS/libressl.tar.gz" -C "$DEPS"
+
+          curl -fsSL -o "$DEPS/curl.tar.xz" "https://curl.se/download/curl-8.23.0.tar.xz"
+          echo "8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5  $DEPS/curl.tar.xz" | sha256sum -c -
+          tar -xJf "$DEPS/curl.tar.xz" -C "$DEPS"
+
+          curl -fsSL -o "$DEPS/sqlite.zip" "https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip"
+          echo "0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9  $DEPS/sqlite.zip" | sha256sum -c -
+          unzip -q "$DEPS/sqlite.zip" -d "$DEPS"
+
+          cmake -S "$DEPS/libressl-4.4.1" -B "$RUNNER_TEMP/b-tls" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DBUILD_SHARED_LIBS=OFF -DLIBRESSL_APPS=OFF -DLIBRESSL_TESTS=OFF -DENABLE_ASM=OFF
+          cmake --build "$RUNNER_TEMP/b-tls" --parallel "$(nproc)"
+          cmake --install "$RUNNER_TEMP/b-tls"
+
+          cmake -S "$DEPS/curl-8.23.0" -B "$RUNNER_TEMP/b-curl" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DCMAKE_PREFIX_PATH="$PREFIX" -DCMAKE_FIND_ROOT_PATH="$PREFIX" \
+            -DOPENSSL_ROOT_DIR="$PREFIX" -DOPENSSL_USE_STATIC_LIBS=ON \
+            -DBUILD_SHARED_LIBS=OFF -DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF \
+            -DCURL_USE_OPENSSL=ON -DCURL_DISABLE_LDAP=ON -DCURL_DISABLE_LDAPS=ON \
+            -DUSE_NGHTTP2=OFF -DCURL_USE_LIBPSL=OFF -DCURL_USE_LIBSSH2=OFF -DCURL_USE_LIBIDN2=OFF
+          cmake --build "$RUNNER_TEMP/b-curl" --parallel "$(nproc)"
+          cmake --install "$RUNNER_TEMP/b-curl"
+
+          cmake -S native/engine -B "$RUNNER_TEMP/b-engine" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-24 \
+            -DANDROID_STL=c++_static -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PREFIX" -DCMAKE_FIND_ROOT_PATH="$PREFIX" \
+            -DTD_CURL_ROOT="$PREFIX" -DTD_SQLITE_SOURCE="$DEPS/sqlite-amalgamation-3540100" \
+            -DCURL_USE_STATIC_LIBS=ON -DOPENSSL_USE_STATIC_LIBS=ON \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384" \
+            -DTD_BUILD_JNI=ON -DTD_BUILD_CLI=OFF -DBUILD_TESTING=OFF
+          cmake --build "$RUNNER_TEMP/b-engine" --target turbodl_engine --parallel "$(nproc)"
+
+          mkdir -p "$RUNNER_TEMP/dist"
+          OUT="$RUNNER_TEMP/dist/libturbodl_engine-${ABI}.so"
+          "$BIN/llvm-strip" --strip-unneeded -o "$OUT" "$RUNNER_TEMP/b-engine/libturbodl_engine.so"
+
+          # Verify 16 KiB ELF LOAD segment alignment and JNI export
+          "$BIN/llvm-readelf" --wide --program-headers "$OUT" | awk '/^\s*LOAD\s+/ { align=$NF; sub(/^0x/, "", align); if (strtonum("0x" align) < 16384) { print "BAD ALIGN: " $0; exit 1 } }'
+          "$BIN/llvm-readelf" --wide --dyn-syms "$OUT" | grep -q 'Java_dev_turbodl_nativebridge_NativeBridge_nCapabilities'
+          ls -lh "$OUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: turbodl-android-${{ matrix.abi }}
+          path: ${{ runner.temp }}/dist/*
+
+  aggregate-checksums:
+    name: Aggregate SHA256SUMS.txt
+    needs: [build-jvm-artifacts, build-linux-x64, build-linux-arm64, build-macos-arm64, build-windows-x64, build-android-4abi]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: candidate-bundle
+          merge-multiple: true
+      - name: Generate and verify SHA256SUMS.txt
+        run: |
+          cd candidate-bundle
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -print0 | sort -z | xargs -0 sha256sum | sed 's|\./||g' > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: turbodl-candidate-bundle
+          path: candidate-bundle/*
+
+  publish-release:
+    name: Formal GitHub Release (Disabled in P1)
+    if: ${{ inputs.publish_release == true }}
+    needs: [aggregate-checksums]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: turbodl-candidate-bundle
+          path: release-assets
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TD_VER: ${{ inputs.version }}
+        run: |
+          echo "Publishing v${TD_VER}..."
+          gh release create "v${TD_VER}" release-assets/* --title "TurboDL v${TD_VER}" --notes "Release v${TD_VER}"

@@ -45,6 +45,11 @@ public:
         const auto end=next==ranges_.end()?total:std::min(total,next->first);
         return Range{cursor,cursor+std::min(window,end-cursor)};
     }
+    std::optional<Range> last_range()const {
+        if(ranges_.empty())return std::nullopt;
+        auto it=std::prev(ranges_.end());
+        return Range{it->first,it->second};
+    }
     void merge(const Coverage& other) {
         for (const auto& [b, e] : other.ranges_) add(b, e);
     }

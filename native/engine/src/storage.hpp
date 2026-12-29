@@ -99,6 +99,7 @@ intptr_t native_file_handle(FILE* file) noexcept;
 void seek_target(FILE* file,uint64_t offset);
 // The download worker uses position-based writes on its dedicated stream.
 void write_target_at(FILE* file,uint64_t offset,const char* data,size_t length);
+void read_target_at(FILE* file,uint64_t offset,char* data,size_t length);
 void write_target_handle_at(intptr_t handle,uint64_t offset,const char* data,size_t length);
 void preallocate_target(FILE* file,uint64_t size) noexcept;
 void sync_target(FILE* file);

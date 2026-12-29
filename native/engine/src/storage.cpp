@@ -793,6 +793,34 @@ void write_target_handle_at(intptr_t handle,uint64_t offset,const char* data,siz
 void write_target_at(FILE* file,uint64_t offset,const char* data,size_t length){
     write_target_handle_at(native_file_handle(file),offset,data,length);
 }
+void read_target_at(FILE* file,uint64_t offset,char* data,size_t length){
+    const auto handle=native_file_handle(file);
+#ifdef _WIN32
+    auto h=reinterpret_cast<HANDLE>(handle);
+    while(length){
+        const DWORD chunk=static_cast<DWORD>(std::min<size_t>(length,0x7fffffffULL));
+        OVERLAPPED position{};
+        position.Offset=static_cast<DWORD>(offset);
+        position.OffsetHigh=static_cast<DWORD>(offset>>32);
+        DWORD read_bytes=0;
+        if(!ReadFile(h,data,chunk,&read_bytes,&position) || read_bytes!=chunk)
+            throw std::runtime_error("Destination read failed");
+        data+=read_bytes;offset+=read_bytes;length-=read_bytes;
+    }
+#else
+    const int fd=static_cast<int>(handle);
+    while(length){
+#ifdef __ANDROID__
+        const auto read_bytes=pread64(fd,data,length,static_cast<off64_t>(offset));
+#else
+        const auto read_bytes=pread(fd,data,length,static_cast<off_t>(offset));
+#endif
+        if(read_bytes<0 && errno==EINTR)continue;
+        if(read_bytes<=0)throw std::runtime_error("Destination read failed");
+        data+=read_bytes;offset+=static_cast<uint64_t>(read_bytes);length-=static_cast<size_t>(read_bytes);
+    }
+#endif
+}
 void preallocate_target(FILE* file,uint64_t size) noexcept {
     if(!file || size<1024ULL*1024)return;
 #ifdef _WIN32

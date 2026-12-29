@@ -165,6 +165,8 @@ struct Task {
     std::string authentication_origin;
     std::string caller_group;
     bool source_replaced=false;
+    bool source_was_replaced=false;
+    bool overlap_verified=false;
     Headers headers;
     std::vector<Source> sources;
     size_t next_source=0;
@@ -267,6 +269,9 @@ struct Request {
     std::string message;
     bool headers_ready=false,redirect=false,paused=false,restart_whole=false,retry_416=false,http=true;
     bool empty_representation=false;
+    bool is_overlap_probe=false;
+    std::vector<char> probe_expected;
+    std::vector<char> probe_received;
     bool reused_connection=false;
     bool address_rejected=false,address_allowed=false;
     bool forbid_reuse=false,redispatched=false;
@@ -756,7 +761,12 @@ struct td_engine {
                 if(t.source_length>=0 || r.assigned.begin>0 || t.coverage.bytes()>0){r.error=TD_ERROR_RANGE;r.message="Server ignored requested Range";}
                 else{t.whole_file=true;t.range_supported=false;r.assigned.end=t.total>=0?static_cast<uint64_t>(t.total):max_offset;r.response_end=r.assigned.end;}
             }else{r.error=TD_ERROR_HTTP;r.message="Unexpected success response";}
-            if(!r.error && t.expected.empty()){
+            if(!r.error && (t.coverage.bytes()>0 || (t.identity_checked && r.status==206))){
+                if(!t.etag.empty() && !r.etag.empty() && t.etag!=r.etag){
+                    r.error=TD_ERROR_SOURCE_CHANGED;r.message="Source validator changed; saved bytes retained";
+                }
+            }
+            if(!r.error && !r.is_overlap_probe && t.expected.empty()){
                 const bool has_coverage=t.coverage.bytes()>0;
                 const bool parallel_range=t.identity_checked && r.status==206;
                 if((has_coverage || parallel_range) && !t.etag.empty() && t.etag!=r.etag){
@@ -764,6 +774,13 @@ struct td_engine {
                 }else if((has_coverage || parallel_range) && (t.validator_origin!=r.source_identity || (t.etag.empty() && !t.session_range_allowed))){
                     r.error=TD_ERROR_IDENTITY_UNVERIFIABLE;r.message="Resume identity cannot be verified";
                 }
+            }
+            if(!r.error && r.is_overlap_probe){
+                if(r.status!=206){
+                    r.error=TD_ERROR_RANGE;r.message="Server ignored requested Range";
+                }
+                {std::lock_guard l(t.mutex);t.view.total_bytes=t.total;}
+                return n;
             }
             const bool allow_unvalidated_single_source=!t.whole_file && t.sources.size()==1 && (!t.representation_id.empty() || t.connections>1);
             if(!r.error && r.status==206 && !t.whole_file && t.coverage.bytes()==0 && t.expected.empty() && (r.etag.empty() || r.etag.rfind("W/",0)==0) && !allow_unvalidated_single_source)r.restart_whole=true;
@@ -800,6 +817,14 @@ struct td_engine {
             if(r.cursor>r.assigned.end || (!r.tail_splits && n>r.assigned.end-r.cursor)){r.error=TD_ERROR_RANGE;r.message="Body exceeds requested extent";return 0;}
             const auto accepted=r.tail_splits?std::min<uint64_t>(n,r.assigned.end-r.cursor):n;
             if(t.maximum_bytes && (r.cursor>t.maximum_bytes || accepted>t.maximum_bytes-r.cursor)){r.error=TD_ERROR_POLICY;r.message="Response exceeds task byte limit";return 0;}
+            if(r.is_overlap_probe){
+                if(r.probe_received.size()+n>r.probe_expected.size()){
+                    r.error=TD_ERROR_RANGE;r.message="Overlap probe exceeded requested extent";return 0;
+                }
+                r.probe_received.insert(r.probe_received.end(),p,p+n);
+                r.cursor+=n;r.body_bytes+=n;
+                return n;
+            }
             if(!block_available(r) || (accepted>r.block_capacity-r.block_used && r.writes[1-r.block_index].valid())){
                 r.engine->collect_write(r,false,false);
             }
@@ -834,7 +859,7 @@ struct td_engine {
         }catch(...){r.error=TD_ERROR_STORAGE;r.message="Destination write failed";return 0;}
     }
     static int progress_cb(void* user,curl_off_t,curl_off_t,curl_off_t,curl_off_t){return static_cast<Request*>(user)->task->command.load()!=0;}
-    void start(Task& t,td::Range range){
+    void start(Task& t,td::Range range,bool is_overlap_probe=false,std::vector<char> probe_expected={}){
         const auto budget=td::process_resources().buffer_ceiling();
         constexpr auto legacy_minimum=td::ResourceDomain::request_buffer_bytes;
         if(budget<legacy_minimum)return;
@@ -872,8 +897,8 @@ struct td_engine {
             const auto cap=static_cast<size_t>(capacity);
             request=std::make_unique<Request>(t,*this,cap);
         }catch(...){td::process_resources().release(lease);throw;}
-        auto& r=*request;r.task_slots=slots;r.source_index=selected;r.url=source.url;r.source_origin=source.cached_origin;r.source_identity=source.cached_identity;r.budget_key=source.cached_budget_key;r.lease_id=lease;r.headers=source.headers;r.assigned=range;r.cursor=range.begin;r.response_end=range.end;r.http=source.is_http;r.headers_ready=!r.http;
-        if(t.connections==1 && t.source_offset==0 && range.begin==0 && t.coverage.bytes()==0 && !t.stream_hash && (!t.skip_final_hash || !t.expected.empty())){
+        auto& r=*request;r.task_slots=slots;r.source_index=selected;r.url=source.url;r.source_origin=source.cached_origin;r.source_identity=source.cached_identity;r.budget_key=source.cached_budget_key;r.lease_id=lease;r.headers=source.headers;r.assigned=range;r.cursor=range.begin;r.response_end=range.end;r.http=source.is_http;r.headers_ready=!r.http;r.is_overlap_probe=is_overlap_probe;r.probe_expected=std::move(probe_expected);if(r.is_overlap_probe)r.probe_received.reserve(r.probe_expected.size());
+        if(!is_overlap_probe && t.connections==1 && t.source_offset==0 && range.begin==0 && t.coverage.bytes()==0 && !t.stream_hash && (!t.skip_final_hash || !t.expected.empty())){
             t.stream_hash=std::make_unique<td::Sha256State>();t.stream_hash_offset=0;t.stream_hash_valid=true;
         }
         {std::lock_guard l(t.mutex);r.generation=t.view.generation;}
@@ -963,6 +988,56 @@ struct td_engine {
                 return &other!=&source && !other.disabled && origin(other.url)!=r.source_origin;
             });
         };
+        if(r.is_overlap_probe){
+            if(r.error){fail(t,r.error,r.message);return;}
+            if(r.status==429 || r.status==503){
+                const auto now=Clock::now();
+                const bool new_wave=r.started_at>source.last_rate_limit_wave;
+                if(new_wave){
+                    source.last_rate_limit_wave=now;
+                    source.clean_completions_since_limit=0;
+                    ++source.rate_limit_attempts;
+                }
+                const uint32_t shift=std::min<uint32_t>(source.rate_limit_attempts>0?source.rate_limit_attempts-1:0,5);
+                const auto wait=std::max<uint64_t>(r.retry_ms,new_wave?(250ULL<<shift):0);
+                if(wait){
+                    td::process_resources().cooldown(r.budget_key,wait);
+                    t.retry_at=std::max(t.retry_at,now+std::chrono::milliseconds(wait));
+                }
+                if(r.retry_ms>30000 || source.rate_limit_attempts>t.retry_count){
+                    if(r.retry_ms>0){
+                        const uint64_t wait_sec=(r.retry_ms+999)/1000;
+                        fail(t,TD_ERROR_RATE_LIMITED,"Source rate limited (retry_after="+std::to_string(wait_sec)+"s); saved bytes retained");
+                    }else fail(t,TD_ERROR_RATE_LIMITED,"Source rate limited; saved bytes retained");
+                }
+                return;
+            }
+            if(r.status>=400){
+                {std::lock_guard lock(t.mutex);t.view.http_status=static_cast<uint32_t>(r.status);}
+                if(r.status==401 || r.status==403)fail(t,TD_ERROR_AUTH,"Source authentication or authorization failed");
+                else fail(t,TD_ERROR_HTTP,"Source returned an HTTP error");
+                return;
+            }
+            if(result!=CURLE_OK){
+                if(result==CURLE_PEER_FAILED_VERIFICATION || result==CURLE_SSL_CACERT_BADFILE || result==CURLE_SSL_ISSUER_ERROR){fail(t,TD_ERROR_TRUST,"Server identity verification failed");return;}
+                if(result==CURLE_LOGIN_DENIED){fail(t,TD_ERROR_AUTH,"Source authentication failed");return;}
+                fail(t,TD_ERROR_NETWORK,"Overlap probe network error; saved bytes retained");
+                return;
+            }
+            if(r.status!=206 || r.probe_received.size()!=r.probe_expected.size() ||
+               std::memcmp(r.probe_received.data(),r.probe_expected.data(),r.probe_expected.size())!=0){
+                fail(t,TD_ERROR_SOURCE_CHANGED,"Replaced source content mismatch before write; saved bytes retained");
+                return;
+            }
+            t.overlap_verified=true;
+            t.source_was_replaced=false;
+            t.validator_origin=r.source_identity;
+            t.identity_checked=true;
+            if(t.etag.empty() && !r.etag.empty() && r.etag.rfind("W/",0)!=0)t.etag=r.etag;
+            if(t.etag.empty() && t.expected.empty())t.session_range_allowed=true;
+            dispatch_ready=true;
+            return;
+        }
         if(r.error){if(alternative()){source.disabled=true;return;}fail(t,r.error,r.message);return;}
         if(r.empty_representation)return;
         if(r.status==429 || r.status==503){
@@ -1472,7 +1547,7 @@ struct td_engine {
         return true;
     }
     static bool fast_http_eligible(const Task& t){
-        if(t.fast_http_fallback || t.media || t.torrent || t.sources.size()!=1)return false;
+        if((t.source_was_replaced && !t.overlap_verified) || t.fast_http_fallback || t.media || t.torrent || t.sources.size()!=1)return false;
         if(t.has_proxy || !t.doh.empty() || !t.username.empty() || !t.password.empty())return false;
         if(t.http_version>=2)return false;
         const auto& url=t.sources.front().url;
@@ -1719,7 +1794,7 @@ struct td_engine {
             close_target(t);t.command=0;
             if(command==4)state(t,TD_FAILED,t.failure_code,t.failure_message);else state(t,command==TD_PAUSE?TD_PAUSED:TD_CANCELLED);
         }
-        else if(command==TD_RESUME){t.command=0;t.range_retries.clear();t.stale_reuse_retried.clear();t.speeds.clear();t.checkpoint_failed=false;t.fast_http_fallback=false;t.retry_at={};{std::lock_guard l(t.mutex);if(t.source_replaced){t.url=std::move(t.replacement_url);t.headers=std::move(t.replacement_headers);t.representation_id=std::move(t.replacement_representation);t.sources={{t.url,t.representation_id,t.headers}};cache_source(t,t.sources.front());t.source_replaced=false;t.redirects=0;t.whole_file=false;}for(auto& source:t.sources){source.disabled=false;source.failures=0;source.rate_limit_attempts=0;source.rate_limit_ceiling=0;source.last_rate_limit_wave={};}++t.view.generation;}state(t,TD_QUEUED);}
+        else if(command==TD_RESUME){t.command=0;t.range_retries.clear();t.stale_reuse_retried.clear();t.speeds.clear();t.checkpoint_failed=false;t.fast_http_fallback=false;t.retry_at={};{std::lock_guard l(t.mutex);if(t.source_replaced){t.url=std::move(t.replacement_url);t.headers=std::move(t.replacement_headers);t.representation_id=std::move(t.replacement_representation);t.sources={{t.url,t.representation_id,t.headers}};cache_source(t,t.sources.front());t.source_replaced=false;t.redirects=0;t.whole_file=false;if(t.coverage.bytes()>0){t.source_was_replaced=true;t.overlap_verified=false;t.identity_checked=false;t.session_range_allowed=false;}else{t.source_was_replaced=false;t.overlap_verified=false;}}for(auto& source:t.sources){source.disabled=false;source.failures=0;source.rate_limit_attempts=0;source.rate_limit_ceiling=0;source.last_rate_limit_wave={};}++t.view.generation;}state(t,TD_QUEUED);}
     }
     static void resume_write(Request& request){
         if(can_resume_write(request)){
@@ -1819,7 +1894,20 @@ struct td_engine {
         }
         std::erase_if(t.requests,[](auto& r){return r->network_done && !pending_writes(*r) && !r->block_used;});
         if(t.command.load()!=0)return;
-        if(t.coverage.bytes()>0 && t.etag.empty() && t.expected.empty() && !t.identity_checked){fail(t,TD_ERROR_IDENTITY_UNVERIFIABLE,"Resume identity cannot be verified; saved bytes retained");return;}
+        if(t.coverage.bytes()>0 && t.etag.empty() && t.expected.empty() && !t.identity_checked && !(t.source_was_replaced && !t.overlap_verified)){fail(t,TD_ERROR_IDENTITY_UNVERIFIABLE,"Resume identity cannot be verified; saved bytes retained");return;}
+        if(t.source_was_replaced && !t.overlap_verified && t.coverage.bytes()>0 && t.file && !t.sources.empty() && t.sources.front().is_http){
+            if(Clock::now()<t.retry_at)return;
+            if(!t.requests.empty())return;
+            auto covered=t.coverage.last_range();
+            if(covered && covered->end>covered->begin){
+                const uint64_t span=std::min<uint64_t>(4096ULL,covered->end-covered->begin);
+                const uint64_t begin=covered->end-span;
+                std::vector<char> expected(static_cast<size_t>(span));
+                td::read_target_at(t.file,begin,expected.data(),expected.size());
+                start(t,td::Range{begin,covered->end},true,std::move(expected));
+                return;
+            }
+        }
         if(t.total>=0 && t.coverage.bytes()==static_cast<uint64_t>(t.total) && t.requests.empty()){
             if(t.io.valid())return;
             if(t.coverage.bytes()!=t.checkpoint_bytes || t.total!=t.checkpoint_total || !t.pending.empty()){start_checkpoint(t,false);return;}
