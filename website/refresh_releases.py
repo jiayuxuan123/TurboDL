@@ -62,7 +62,8 @@ def version_key(tag: str):
         nums.append(int(m.group(1)) if m else 0)
     while len(nums) < 4:
         nums.append(0)
-    return (tuple(nums), 0 if suffix else 1, suffix)
+    tokens=tuple((1,int(x)) if x.isdigit() else (0,x.lower()) for x in re.findall(r"\d+|[^\d]+",suffix))
+    return (tuple(nums),0 if suffix else 1,tokens)
 
 
 def summarize(body: str, limit: int = 400) -> str:

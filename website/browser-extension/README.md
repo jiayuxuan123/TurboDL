@@ -1,6 +1,6 @@
 # TurboDL Link Relay
 
-A Manifest V3 popup extension that copies the current tab URL or a ready-to-run TurboDL CLI command.
+A Manifest V3 popup extension that copies the current tab URL or a shell-specific TurboDL CLI command for review.
 
 ## Install as an unpacked extension
 
@@ -12,6 +12,8 @@ A Manifest V3 popup extension that copies the current tab URL or a ready-to-run 
 ## Permissions
 
 - `tabs`: read the active tab URL and title.
-- `storage`: keep the five most recent links locally.
+- `storage`: keep up to five explicitly saved links locally. Saving is off by default; query/fragment links are not saved, and history can be cleared.
+
+Only Bash/Zsh and PowerShell command quoting is provided; Windows CMD is not supported. It does not execute commands. Review the command before running.
 
 The extension does not inject content scripts, read page content, call remote APIs, or upload browsing history.

@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 from sitekit import esc, icon, md_inline, section, table
+from engine_lab import scheduler_lab, engine_labs
+from perf_evidence import render as performance_evidence
 
 
 def _facts():
@@ -30,41 +32,37 @@ def _hero_ide(lang: str) -> str:
     ver = esc(F.LATEST_VERSION)
     cli = esc(F.CLI_ASSET)
 
-    kotlin_html = _code_lines([
-        '<span class="tok-cm">// build.gradle.kts</span>',
-        f'<span class="tok-fn">implementation</span>(<span class="tok-str">"dev.turbodl:turbodl-core:{ver}"</span>)',
-        "",
-        '<span class="tok-kw">val</span> client = <span class="tok-ty">TurboClient</span>(<span class="tok-ty">TurboConfig</span>(',
-        '    maxConnectionsPerTask = <span class="tok-num">16</span>,',
-        '    adaptiveConcurrency = <span class="tok-kw">true</span>',
-        "))",
-        '<span class="tok-kw">val</span> id = client.<span class="tok-fn">submit</span>(<span class="tok-ty">DownloadRequest</span>(url, <span class="tok-ty">File</span>(<span class="tok-str">"out.bin"</span>)))',
-        '<span class="tok-kw">val</span> result = client.<span class="tok-fn">await</span>(id)',
-    ])
-    kotlin_raw = (
-        f'// build.gradle.kts\n'
-        f'implementation("dev.turbodl:turbodl-core:{F.LATEST_VERSION}")\n\n'
-        'val client = TurboClient(TurboConfig(\n'
-        '    maxConnectionsPerTask = 16,\n'
-        '    adaptiveConcurrency = true\n'
-        '))\n'
-        'val id = client.submit(DownloadRequest(url, File("out.bin")))\n'
-        'val result = client.await(id)'
-    )
+    kotlin_raw = """import dev.turbodl.core.*
+import java.io.File
+import kotlinx.coroutines.runBlocking
 
+fun main() = runBlocking {
+    val url = "https://example.com/file.bin" // replace
+    val client = TurboClient(TurboConfig(
+        maxConnectionsPerTask = 16,
+        adaptiveConcurrency = true
+    ))
+    try {
+        val id = client.submit(DownloadRequest(url, File("out.bin")))
+        println(client.await(id))
+    } finally {
+        client.shutdown()
+    }
+}"""
+    kotlin_html = _code_lines([esc(line) for line in kotlin_raw.splitlines()])
     cli_html = _code_lines([
         '<span class="tok-cm"># Native C++20 core via Zig launcher</span>',
         '<span class="tok-fn">turbodl</span> <span class="tok-flag">--version</span>',
         '<span class="tok-fn">turbodl</span> <span class="tok-str">&lt;url&gt;</span> <span class="tok-flag">-o</span> out.bin <span class="tok-flag">-c</span> <span class="tok-num">16</span>',
         "",
         '<span class="tok-cm"># Standalone JVM CLI + NDJSON stream &amp; batch</span>',
-        f'<span class="tok-fn">java</span> <span class="tok-flag">-jar</span> {cli} <span class="tok-str">&lt;url&gt;</span> <span class="tok-flag">--known-size</span> <span class="tok-num">32241380</span> <span class="tok-flag">--json</span>',
+        f'<span class="tok-fn">java</span> <span class="tok-flag">-jar</span> {cli} <span class="tok-str">&lt;url&gt;</span> <span class="tok-flag">--known-size</span> <span class="tok-num">&lt;bytes&gt;</span> <span class="tok-flag">--json</span>',
         f'<span class="tok-fn">java</span> <span class="tok-flag">-jar</span> {cli} <span class="tok-flag">--batch</span> tasks.txt <span class="tok-flag">--jobs</span> <span class="tok-num">4</span>',
     ])
     cli_raw = (
         'turbodl --version\n'
         'turbodl <url> -o out.bin -c 16\n'
-        f'java -jar {F.CLI_ASSET} <url> --known-size 32241380 --json\n'
+        f'java -jar {F.CLI_ASSET} <url> --known-size <bytes> --json\n'
         f'java -jar {F.CLI_ASSET} --batch tasks.txt --jobs 4'
     )
 
@@ -85,8 +83,8 @@ def _hero_ide(lang: str) -> str:
 
     tabs = [
         ("kotlin", "Download.kt", kotlin_html, kotlin_raw, "Kotlin / JVM 17+ · Zero plugin deps" if en else "Kotlin / JVM 17+ · 核心零插件依赖"),
-        ("cli", "CLI / Native", cli_html, cli_raw, "C++20 native launcher + standalone JVM JAR" if en else "C++20 原生启动器 + 独立 JVM CLI JAR"),
-        ("ndjson", "events.ndjson", ndjson_html, ndjson_raw, "Structured stdout stream for hosts & CI" if en else "面向宿主与脚本的结构化 NDJSON 流"),
+        ("cli", "CLI / Native", cli_html, cli_raw, "Native launcher syntax + standalone JVM JAR (examples)" if en else "原生启动器语法 + JVM CLI JAR（示例）"),
+        ("ndjson", "events.ndjson", ndjson_html, ndjson_raw, "Illustrative NDJSON · not a live download" if en else "NDJSON 示例 · 非实时下载"),
     ]
     btns = []
     panels = []
@@ -110,7 +108,7 @@ def _hero_ide(lang: str) -> str:
     return (
         '<div class="ide-window" data-code-tabs>'
         '<div class="ide-chrome">'
-        '<div class="ide-dots" aria-hidden="true"><i></i><i></i><i></i></div>'
+        '<span class="ide-index mono" aria-hidden="true">SDK / API</span>'
         '<div class="ide-tabs" role="tablist" aria-label="Code examples">'
         + "".join(btns)
         + "</div></div>"
@@ -123,9 +121,9 @@ def _hero(lang: str, href) -> str:
     en = lang == "en"
     F = _facts()
     headline = (
-        '<span class="accent-text">High-performance</span><br>cross-platform download engine'
+        'High-performance<br>cross-platform download engine'
         if en
-        else '跨平台<br><span class="accent-text">高性能</span>多线程下载引擎'
+        else '跨平台高性能<br>多线程下载引擎'
     )
     lead = (
         "Kotlin/JVM segmented HTTP Range SDK paired with a shared C++20 native core and Zig launchers. "
@@ -157,7 +155,7 @@ def _hero(lang: str, href) -> str:
         <button class="coord-copy" type="button" data-copy="#hero-coordinate" aria-label="Copy dependency">{icon("copy")}<span>{"Copy" if en else "复制"}</span></button>
       </div>
     </div>
-    {_hero_ide(lang)}
+    {scheduler_lab(lang)}
   </div>
 </section>"""
 
@@ -166,10 +164,10 @@ def _metrics_strip(lang: str) -> str:
     en = lang == "en"
     F = _facts()
     items = [
-        ("57×", "Positional write speedup" if en else "定位直写提速", "11 ms vs. 627 ms (16 MB / 512 temp files)" if en else "16&nbsp;MB 实测 11&nbsp;ms 对比 512 分片合并 627&nbsp;ms"),
-        ("0 ms", "Post-download merge" if en else "落盘合并耗时", "Writes directly at file offsets; no 99% stall" if en else "直接按偏移写入目标文件，消除 99% 卡顿"),
-        ("C++20", "Shared native core" if en else "共享原生内核", "Windows x64 + 4 Android ABIs, synced with YunGet 2.8.8" if en else "Windows x64 与 Android 四架构共用，与云取 2.8.8 一致"),
-        (str(F.TEST_COUNT), "Automated tests" if en else "自动化测试用例", f"{F.JVM_TEST_COUNT} JVM + {F.NATIVE_TEST_COUNT} native regression cases passing" if en else f"JVM {F.JVM_TEST_COUNT} 项 + 原生内核 {F.NATIVE_TEST_COUNT} 项回归测试全绿"),
+        ("Range","Segmented HTTP" if en else "HTTP分段","Validated byte ranges" if en else "核对响应字节区间"),
+        ("Direct I/O","Positional writes" if en else "偏移直写","No separate segment concatenation" if en else "无需单独合并分片"),
+        ("C++20", "Shared native core" if en else "共享原生内核", "Windows x64 and Android native artifacts" if en else "Windows x64 与 Android 原生构件"),
+        ("SHA-256","Integrity" if en else "完整性核验","Optional expected digest" if en else "支持传入预期摘要"),
     ]
     cards = "".join(
         '<div class="metric-cell">'
@@ -179,7 +177,7 @@ def _metrics_strip(lang: str) -> str:
         "</div>"
         for val, label, note in items
     )
-    return f'<section class="metrics-band" aria-label="{"Measured engineering facts" if en else "仓库实测工程指标"}"><div class="metrics-grid">{cards}</div></section>'
+    return f'<section class="metrics-band" aria-label="{"Architecture facts" if en else "架构能力"}"><div class="metrics-grid">{cards}</div></section>'
 
 
 def _pipeline(lang: str) -> str:
@@ -189,7 +187,7 @@ def _pipeline(lang: str) -> str:
         ("01", "Request" if en else "提交请求", "DownloadRequest", "Host submits URL, output path, optional mirrors and expectedSha256." if en else "宿主提交链接、输出路径、可选镜像与预期 SHA-256。"),
         ("02", "Probe" if en else "元信息探测", f"{probe_ms} ms", "Establishes content length, Range support and validators; falls back safely." if en else "单次 Range 探测确认大小与校验器，不支持自动回退单流。"),
         ("03", "Partition" if en else "动态分片", f'{_value("segmentsPerConnection", "4")}x / lane', "Creates work-stealing blocks capped by blockSize to bound fan-out." if en else "按每连接四块切分并受 blockSize 约束，留出工作窃取余量。"),
-        ("04", "Concurrency" if en else "受控并发", f'{_value("maxConnectionsPerTask", "16")} lanes', "Workers write positionally at exact offsets; ETA tail-assist eliminates slow tails." if en else "协程按精确偏移直写磁盘，ETA 收尾托管消除单线程长尾。"),
+        ("04", "Concurrency" if en else "受控并发", f'{_value("maxConnectionsPerTask", "16")} lanes', "Workers write positionally at exact offsets; ETA tail-assist can redistribute remaining ranges." if en else "协程按精确偏移直写磁盘，ETA 收尾托管可重新分配未完成区间。"),
         ("05", "Verify" if en else "终态校验", "Byte-exact" if en else "字节一致", "Verifies byte range bounds, merged length and optional streaming SHA-256." if en else "核对返回字节区间、文件总长与可选流式 SHA-256 摘要。"),
     ]
     arrow_svg = (
@@ -219,6 +217,7 @@ def _pipeline(lang: str) -> str:
         )
         + "</p>"
         + f'<ol class="pipe-flow">{"".join(items)}</ol>',
+        anchor="transfer-pipeline",
     )
 
 
@@ -228,7 +227,7 @@ def _bento_highlights(lang: str) -> str:
         "Engineered for correctness at high concurrency" if en else "面向高并发与字节级正确性的底层设计",
         '<p class="section-lead">'
         + (
-            "Built from scratch in Kotlin/JVM with audited recovery, bounded budgets, and zero silent file corruption."
+            "Designed around bounded resources, positional I/O and explicit recovery and integrity checks."
             if en
             else "从零编写的独立内核，围绕偏移直写、故障归因、多源容错与全局资源预算打磨。"
         )
@@ -240,18 +239,18 @@ def _bento_highlights(lang: str) -> str:
         "<p>"
         + (
             "Segments write directly into the target file at their exact byte offsets using direct ByteBuffers on desktop JVM. "
-            "No temp-file fan-out and no stuck-at-99% concatenation."
+            "Avoids a separate segment-concatenation phase."
             if en
-            else "各并发分片通过直接字节缓冲区按精确偏移写入目标文件，不产生数百个临时小文件，也彻底告别下载到 99% 卡住合并的顽疾。"
+            else "各并发分片通过直接字节缓冲区按精确偏移写入目标文件，不产生数百个临时小文件，无需单独拼接分片。"
         )
         + "</p></div>"
-        '<div class="bench-box" aria-hidden="true">'
+        '<div class="bench-box" >'
         '<div class="bench-row">'
-        f'<div class="bench-head"><span>{"512 temp files + concat (16 MB)" if en else "512 临时分片合并（16 MB）"}</span><strong class="mono">627 ms</strong></div>'
+        f'<div class="bench-head"><span>{"Create 512 temp files (16 MB) · historical" if en else "创建 512 个临时文件（16 MB）· 历史微测"}</span><strong class="mono">627 ms</strong></div>'
         '<div class="bench-track"><i class="is-slow" style="width:100%"></i></div>'
         "</div>"
         '<div class="bench-row">'
-        f'<div class="bench-head"><span>{"TurboDL positional write" if en else "TurboDL 定位直写"}</span><strong class="mono is-fast">11 ms · 57×</strong></div>'
+        f'<div class="bench-head"><span>{"TurboDL positional write" if en else "TurboDL 定位直写"}</span><strong class="mono is-fast">11 ms</strong></div>'
         '<div class="bench-track"><i class="is-fast" style="width:4%"></i></div>'
         "</div></div>"
         "</article>"
@@ -270,18 +269,18 @@ def _bento_highlights(lang: str) -> str:
         f'<h3>{"Multi-source mirrors & failover" if en else "多源镜像优选与容错"}</h3>'
         "<p>"
         + (
-            "Pass alternate URLs via DownloadRequest.mirrors. The engine samples sources, routes segments to faster mirrors, and rejects mismatched lengths."
+            "Pass alternate URLs via DownloadRequest.mirrors. Alternate sources may support failover. Native parallel mirrors require an independently supplied SHA-256; matching length alone is not identity."
             if en
-            else "通过 DownloadRequest.mirrors 传入备用镜像，引擎自动测速优选、故障切换，并拦截大小不一致的异常源站。"
+            else "通过 DownloadRequest.mirrors 传入备用镜像，备用来源可用于故障切换；原生并行镜像要求独立提供 SHA-256，大小相同不等于内容相同。"
         )
         + "</p></article>"
         '<article class="bento-card">'
         f'<h3>{"Resumable sidecars & SHA-256" if en else "可靠断点续传与 SHA-256"}</h3>'
         "<p>"
         + (
-            "Sidecars flush durably with file identity checks. Supply expectedSha256 to stream-verify completed output before marking success."
+            "JVM resume records carry file identity; the native journal has separate recovery semantics. Supply a trusted expected SHA-256 to verify completed output."
             if en
-            else "进度文件带文件身份校验与备份机制；传入 expectedSha256 可在完结前流式核验完整性，杜绝脏数据复用。"
+            else "JVM 进度记录携带文件身份；原生日志有独立恢复语义。传入可信 expectedSha256，可核验完成文件。"
         )
         + "</p></article>"
         '<article class="bento-card">'
@@ -294,6 +293,7 @@ def _bento_highlights(lang: str) -> str:
         )
         + "</p></article>"
         "</div>",
+        anchor="engine-design",
     )
 
 
@@ -338,6 +338,7 @@ def _operating_defaults(lang: str) -> str:
             compact=True,
             label="TurboConfig defaults" if en else "TurboConfig 默认参数",
         ),
+        anchor="operating-defaults",
     )
 
 
@@ -346,13 +347,14 @@ def _controls(lang: str) -> str:
     controls = [
         ("dynamicSegmentation", True, "Dynamic segmentation" if en else "动态分片", "Works with tailAssist to allow trailing-segment takeover." if en else "与 tailAssist 配合开启长尾分片接管。"),
         ("tailAssist", True, "Tail assist" if en else "收尾托管", "Idle workers assist slow in-flight ranges after the queue empties." if en else "队列空后，空闲连接协助慢速在飞分片收尾。"),
-        ("adaptiveConcurrency", True, "Adaptive concurrency" if en else "自适应并发", "Scales concurrency down on server backpressure only." if en else "仅在服务端背压或限流时向下收敛并发。"),
+        ("adaptiveConcurrency", True, "Adaptive concurrency" if en else "自适应并发", "Converges from measured throughput windows; explicit server backpressure is handled independently." if en else "按稳定吞吐窗口收敛，服务端显式背压独立优先处理。"),
         ("slowStart", True, "Slow start" if en else "慢启动", "Ramps connections smoothly instead of opening all sockets at once." if en else "平滑拉升连接数，避免瞬间打满连接。"),
         ("warmUpConnections", True, "Connection warm-up" if en else "连接预热", "Bounded optional warm-up that never blocks transfers." if en else "有超时上限的可选预热机制。"),
         ("skipProbeWhenSizeKnown", True, "Skip known-size probe" if en else "已知大小跳过探测", "Skips extra metadata request when host already supplies length." if en else "宿主已提供文件大小时跳过探测请求。"),
     ]
     rows = []
     for field, on, label, copy in controls:
+        on = str(_value(field, str(on).lower())).lower() == "true"
         checked = "true" if on else "false"
         rows.append(
             f"""<div class="control-row">
@@ -362,10 +364,10 @@ def _controls(lang: str) -> str:
   </div>
   <p>{esc(copy)}</p>
   <button class="switch" type="button" role="switch" aria-checked="{checked}"
-    data-on-label="{"On" if en else "开启"}"
+    aria-label="{esc(label)}" data-config-field="{field}" data-config-default="{checked}" data-on-label="{"On" if en else "开启"}"
     data-off-label="{"Off" if en else "关闭"}">
     <span class="switch-track" aria-hidden="true"><i></i></span>
-    <span class="switch-label">{"On" if en else "开启"}</span>
+    <span class="switch-label">{("On" if en else "开启") if on else ("Off" if en else "关闭")}</span>
   </button>
 </div>"""
         )
@@ -373,14 +375,15 @@ def _controls(lang: str) -> str:
         "Runtime switches" if en else "运行时开关",
         '<p class="section-lead">'
         + (
-            "Active boolean controls in TurboConfig.kt. Toggles below illustrate state only."
+            "Build a Kotlin TurboConfig snippet from source-defined switches. The browser never executes it."
             if en
-            else "当前生效的布尔控制项（点击仅作状态演示）。"
+            else "按源代码定义的开关生成 Kotlin TurboConfig 片段；网页不运行引擎。"
         )
         + "</p>"
         + '<div class="control-ledger">'
-        + "".join(rows)
-        + "</div>",
+         + "".join(rows)
+        + '</div><div class="td-config-export"><h3>'+("Generated Kotlin configuration" if en else "生成的 Kotlin 配置")+'</h3><pre><code id="td-config-code" data-raw="">TurboConfig()</code></pre><button type="button" class="btn" data-copy="#td-config-code">'+("Copy configuration" if en else "复制配置")+'</button><button type="button" class="btn" data-config-reset>'+("Restore defaults" if en else "恢复默认")+'</button><p role="status" data-config-status></p></div>',
+        anchor="runtime-switches",
     )
 
 
@@ -413,6 +416,7 @@ def _modules(lang: str) -> str:
             compact=True,
             label="Repository artifacts" if en else "仓库模块列表",
         ),
+        anchor="modules",
     )
 
 
@@ -443,6 +447,7 @@ def _refusals(lang: str) -> str:
             rows,
             label="Plugin boundaries" if en else "插件安全边界",
         ),
+        anchor="boundaries",
     )
 
 
@@ -464,7 +469,7 @@ def _faq(lang: str) -> str:
             f'<span>{esc(q_en if en else q_zh)}</span>{icon("chevron")}'
             f'</summary><div class="answer"><p>{a_en if en else a_zh}</p></div></details>'
         )
-    return section("FAQ" if en else "常见问题", '<div class="faq">' + "".join(items) + "</div>")
+    return section("FAQ" if en else "常见问题", '<div class="faq">' + "".join(items) + "</div>", anchor="faq")
 
 
 def _closing(lang: str, href) -> str:
@@ -477,9 +482,9 @@ def _closing(lang: str, href) -> str:
         f'<h2>{"Start integrating TurboDL " + F.LATEST["tag"] if en else "开始集成 TurboDL " + F.LATEST["tag"]}</h2>'
         '<p>'
         + (
-            f"Grab the polyglot native bundle, offline Maven repository, or standalone CLI JAR — backed by {F.TEST_COUNT} automated tests ({F.JVM_TEST_COUNT} JVM + {F.NATIVE_TEST_COUNT} native)."
+            "Choose the available artifacts for this exact release: native Windows/Android, offline Maven, or standalone JVM CLI. See the release manifest for other targets."
             if en
-            else f"获取多平台原生发行包、离线 Maven 仓库包或独立命令行 JAR，由 {F.TEST_COUNT} 项自动化测试守护（JVM {F.JVM_TEST_COUNT} 项 + C++20 原生内核 {F.NATIVE_TEST_COUNT} 项）。"
+            else "按当前发行清单获取 Windows/Android 原生构件、离线 Maven 仓库包或 JVM CLI。其他平台请核对对应版本的附件。"
         )
         + "</p>"
         '<div class="coordinate-row"><code id="core-coordinate">'
@@ -496,12 +501,19 @@ def _closing(lang: str, href) -> str:
 
 
 def page(lang: str, href) -> str:
+    en=lang=="en"
+    jumps=[("quickstart","Quickstart","快速集成"),("transfer-pipeline","Transfer pipeline","执行管道"),("engine-labs","Engine lab","内核实验"),("engine-design","Engine design","内核设计"),("performance-ledger","Performance evidence","性能账本"),("operating-defaults","Operating defaults","运行参数"),("runtime-switches","Runtime controls","运行控制"),("modules","SDK modules","模块架构"),("boundaries","Plugin boundaries","插件边界"),("faq","FAQ","常见问题")]
+    rail='<nav class="tdl-jumps" aria-label="'+("On this page" if en else "本页导览")+'">'+''.join(f'<a href="#{key}">{esc(x if en else z)}</a>' for key,x,z in jumps)+'</nav>'
     return "".join(
         [
             _hero(lang, href),
             _metrics_strip(lang),
+            rail,
+            '<section id="quickstart" class="section td-workbench"><div><h2>'+("From SDK to shell." if en else "从 SDK 到命令行。")+'</h2><p>'+("Real integration snippets and illustrative events. These do not execute in the browser." if en else "真实集成代码与事件示例，不在浏览器执行。")+'</p><a class="btn" href="'+href("docs")+'">'+("Read the manual" if en else "阅读工程手册")+'</a></div>'+_hero_ide(lang)+'</section>',
             _pipeline(lang),
+            engine_labs(lang,href),
             _bento_highlights(lang),
+            performance_evidence(lang,href),
             _operating_defaults(lang),
             _controls(lang),
             _modules(lang),

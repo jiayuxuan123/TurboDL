@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "TurboDL Link Relay",
-  "version": "1.0.0",
-  "description": "Copy a URL or a ready-to-run TurboDL CLI command from the current browser tab.",
+  "version": "1.0.1",
+  "description": "Copy a URL or a shell-specific TurboDL CLI command for review.",
   "permissions": [
     "tabs",
     "storage"

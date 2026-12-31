@@ -7,25 +7,25 @@
   <style>
     :root {
       color-scheme: light dark;
-      --paper: #f3f1e9;
-      --surface: #fffdf7;
+      --paper: #fff;
+      --surface: #f7f7f7;
       --ink: #161a1d;
       --muted: #586069;
       --line: #b9b7ad;
-      --rail: #1558d6;
+      --rail: #171717;
       --rail-ink: #fff;
-      --signal: #d64b2b;
+      --signal: #595959;
     }
     @media (prefers-color-scheme: dark) {
       :root {
-        --paper: #15191d;
-        --surface: #1d2329;
+        --paper: #121212;
+        --surface: #1c1c1c;
         --ink: #f2f0e8;
         --muted: #aab2ba;
         --line: #505a64;
-        --rail: #7ea9ff;
-        --rail-ink: #101b31;
-        --signal: #ff876d;
+        --rail: #ededed;
+        --rail-ink: #121212;
+        --signal: #a3a3a3;
       }
     }
     * { box-sizing: border-box; }
@@ -34,11 +34,9 @@
       min-height: 280px;
       margin: 0;
       padding: 18px;
-      background:
-        linear-gradient(90deg, color-mix(in srgb, var(--rail) 10%, transparent) 0 4px, transparent 4px),
-        var(--paper);
+      background:var(--paper);
       color: var(--ink);
-      font: 14px/1.5 "Sentient", Georgia, "Noto Serif SC", serif;
+      font: 14px/1.5 system-ui, sans-serif;
     }
     h1 { margin: 0; font-size: 21px; letter-spacing: -0.035em; }
     .eyebrow {
@@ -98,7 +96,7 @@
     }
     .recent ul { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
     .recent button { width: 100%; min-height: 32px; padding: 5px 8px; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
-    .empty { color: var(--muted); font-size: 12px; }
+    select{min-height:40px;font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);padding:.4rem}button:disabled{opacity:.5;cursor:not-allowed}.empty { color: var(--muted); font-size: 12px; }
   </style>
 </head>
 <body>
@@ -113,12 +111,12 @@
       <button class="primary" id="copy-url" type="button">Copy URL</button>
       <a class="site-link" href="https://turbodl.yunl.us.ci/" target="_blank" rel="noopener">Open website</a>
     </div>
-    <button class="command" id="copy-command" type="button">Copy CLI command</button>
+    <label for="shell-mode">Command shell</label><select id="shell-mode"><option value="powershell">PowerShell</option><option value="posix">Bash / Zsh</option></select><button class="command" id="copy-command" type="button">Copy CLI command</button><small>Review the command before running. Windows CMD is not supported.</small><label><input id="remember-link" type="checkbox"> Remember this link locally (without query or fragment)</label>
   </div>
   <p class="status" id="status" aria-live="polite"></p>
   <section class="recent" aria-labelledby="recent-title">
     <h2 id="recent-title">Recent links</h2>
-    <ul id="recent-list"><li class="empty">No links yet.</li></ul>
+    <button type="button" id="clear-recent">Clear local history</button><p class="empty">Only links without query or fragment can be saved; saving is off by default.</p><ul id="recent-list"><li class="empty">No links yet.</li></ul>
   </section>
   <script src="popup.js"></script>
 </body>

@@ -189,8 +189,8 @@ TURBO_CONFIG_ACTIVE_COUNT = sum(
 # --------------------------------------------------------------------------- #
 
 TESTED = {
-    "en": f"{JVM_TEST_COUNT} JVM tests + {NATIVE_TEST_COUNT} native C++20 regression tests ({TEST_COUNT} total), 0 failed",
-    "zh": f"JVM {JVM_TEST_COUNT} 项 + C++20 原生内核 {NATIVE_TEST_COUNT} 项回归测试（共 {TEST_COUNT} 项），0 失败",
+    "en": f"{JVM_TEST_COUNT} JVM cases (report or historical inventory) and {NATIVE_TEST_COUNT} native test methods in source; not rerun for this site",
+    "zh": f"JVM {JVM_TEST_COUNT} 项记录或历史统计；原生源码中 {NATIVE_TEST_COUNT} 个测试方法；本次官网未重新运行测试",
 }
 
 MODULES = [
@@ -539,8 +539,8 @@ DOC_PAGES = [
         "group": "legal",
         "title": {"en": "License (MIT)", "zh": "开源协议（MIT）"},
         "blurb": {
-            "en": "MIT, plus four supplemental clauses that keep plugins independent works. Verbatim, not summarised.",
-            "zh": "MIT 协议，附四条澄清插件是独立作品的追加条款。原文照录，不做概括。",
+            "en": "MIT plus supplemental clauses. Verbatim, not summarised.",
+            "zh": "MIT 协议与追加条款。原文照录，不做概括。",
         },
         "src_en": "LICENSE",
         "src_zh": "LICENSE",
@@ -636,7 +636,13 @@ def _resolver(src_path: str, page_href):
         target = "/".join(parts)
         doc = DOC_BY_SRC.get(target)
         if doc:
-            return page_href(doc["key"]) + (f"#{tail}" if tail else "")
+            desired=None
+            if doc.get("src_en")!=doc.get("src_zh"):
+                if target==doc.get("src_en"):desired="en"
+                elif target==doc.get("src_zh"):desired="zh"
+            try: mapped=page_href(doc["key"],desired) if desired else page_href(doc["key"])
+            except TypeError: mapped=page_href(doc["key"])
+            return mapped + (f"#{tail}" if tail else "")
         suffix = f"#{tail}" if tail else ""
         return f"{BLOB}/{target}{suffix}"
 
@@ -665,6 +671,7 @@ MANIFEST_EXAMPLE = {
 
 def _manifest_reference(lang: str) -> str:
     """由 JSON Schema 生成清单字段参考 —— 字段名、类型、是否必填、说明、枚举值。"""
+    import manifest_builder,sys
     schema = json.loads((ROOT / "docs/plugins/turbodl-plugin.schema.json").read_text(encoding="utf-8"))
     required = set(schema.get("required", []))
     props = schema.get("properties", {})
@@ -691,13 +698,13 @@ def _manifest_reference(lang: str) -> str:
     groups = schema.get("$comment") or ""
     example = MANIFEST_EXAMPLE
     return (
-        (f'<p>{esc(schema.get("description", ""))}</p>' if schema.get("description") else "")
+        manifest_builder.render(lang,sys.modules[__name__]) + (f'<p>{esc(schema.get("description", ""))}</p>' if schema.get("description") else "")
         + table(heads, rows)
         + (f'<p class="small">{esc(groups)}</p>' if groups else "")
         + f'<h2>{"Minimal manifest" if en else "一份最小清单"}</h2>'
         + code_block(json.dumps(example, indent=2, ensure_ascii=False), "turbodl-plugin.json")
         + f'<p class="small">{"Download the schema itself: " if en else "Schema 原文下载："}'
-        + f'<a href="{esc(schema.get("$id", ""))}" class="mono">{esc(schema.get("$id", ""))}</a></p>'
+        + f'<a href="{REPO}/raw/main/docs/plugins/turbodl-plugin.schema.json" class="mono">turbodl-plugin.schema.json</a></p>'
     )
 
 
@@ -707,7 +714,8 @@ def _page_doc(doc: dict, lang: str, href) -> str:
     src, fallback = _doc_src(doc, lang)
     if doc["key"] == "doc-manifest":
         body, toc = _manifest_reference(lang), ""
-        src_label = "docs/plugins/turbodl-plugin.schema.json"
+        src = src_label = "docs/plugins/turbodl-plugin.schema.json"
+        fallback = False
     else:
         text = (ROOT / src).read_text(encoding="utf-8")
         if doc.get("raw"):
@@ -725,6 +733,9 @@ def _page_doc(doc: dict, lang: str, href) -> str:
                 "<summary>本页目录</summary>",
                 f'<summary>{"On this page" if en else "本页目录"}</summary>',
             )
+        if en:body=body.replace('aria-label="链接到此节"','aria-label="Link to this section"')
+        if doc["key"]=="doc-readme":
+            body=re.sub(r'<img\b[^>]*src="https://img\.shields\.io/[^"]*"[^>]*>','<span class="repo-license-badge">MIT (see License)</span>' if en else '<span class="repo-license-badge">MIT（查看协议）</span>',body)
         src_label = src
 
     group = DOC_GROUPS[doc["group"]][lang]
@@ -754,12 +765,14 @@ def _page_doc(doc: dict, lang: str, href) -> str:
         + "</a></div>"
     )
     nav = _doc_nav(doc, lang, href)
+    inline_toc=toc.replace('<details class="toc" open>','<details class="toc">',1)
+    inline_nav=f'<details class="doc-nav-fold"><summary>{"All pages" if en else "全部页面"}</summary>{nav}</details>'
     aside = (
         '<aside class="doc-aside">'
-        '<button class="doc-toc-trigger" type="button" data-doc-toc-open>'
+        '<button class="doc-toc-trigger" type="button" data-doc-toc-open hidden aria-controls="doc-toc-dialog" aria-expanded="false">'
         + ("Open contents" if en else "打开目录")
         + "</button>"
-        f'<div class="doc-side-inner">{toc}{nav}</div>'
+        f'<div class="doc-side-inner">{inline_toc}{inline_nav}</div>'
         "</aside>"
     )
     dialog = (
@@ -776,11 +789,20 @@ def _page_doc(doc: dict, lang: str, href) -> str:
         + '<path d="m6 6 12 12M18 6 6 18"/></svg></button></div>'
         f'<div class="doc-dialog-toc">{toc}{nav}</div></dialog>'
     )
+    ordered=[d for d in DOC_PAGES if (d["group"]=="legal")==(doc["group"]=="legal")]
+    index=next(i for i,d in enumerate(ordered) if d["key"]==doc["key"])
+    neighbors=[]
+    for j,label in ((index-1,"Previous" if en else "上一篇"),(index+1,"Next" if en else "下一篇")):
+        if 0<=j<len(ordered):
+            d=ordered[j]
+            neighbors.append(f'<a href="{href(d["key"])}"><small>{label}</small><strong>{esc(d["title"][lang])}</strong></a>')
+    pager='<nav class="doc-pager" aria-label="'+("Adjacent documentation" if en else "相邻文档")+'">'+''.join(neighbors)+'</nav>'
     return (
         head
         + meta
-        + f'<div class="doc-grid">{aside}<article class="doc-body">{body}</article></div>'
+        + f'<div class="doc-grid">{aside}<article class="doc-body" lang="{("en" if fallback and not en else ("en" if en else "zh-CN"))}">{body}</article></div>'
         + dialog
+        + pager
         + f'<p class="small"><a href="{href("docs")}">'
         + ("← All documentation" if en else "← 全部文档")
         + "</a></p>"
@@ -792,7 +814,7 @@ def _doc_nav(current: dict, lang: str, href) -> str:
     items = []
     for d in DOC_PAGES:
         if d["key"] == current["key"]:
-            items.append(f'<li class="cur"><span>{esc(d["title"][lang])}</span></li>')
+            items.append(f'<li class="cur"><span aria-current="page">{esc(d["title"][lang])}</span></li>')
         else:
             items.append(f'<li><a href="{href(d["key"])}">{esc(d["title"][lang])}</a></li>')
     return (
@@ -873,6 +895,10 @@ def _assets_total() -> str:
 
 
 def _page_download(lang: str, href) -> str:
+    import sys, download_portal
+    return download_portal.page(lang,href,sys.modules[__name__])
+
+def _page_download_legacy(lang: str, href) -> str:
     en = lang == "en"
     ver = LATEST_VERSION
     tag = LATEST["tag"]
@@ -1112,6 +1138,10 @@ def _page_download(lang: str, href) -> str:
 
 
 def _plugin_detail(p: dict, lang: str, href) -> str:
+    import plugin_portal,sys
+    return plugin_portal.detail(p,lang,href,sys.modules[__name__])
+
+def _plugin_detail_legacy(p: dict, lang: str, href) -> str:
     en = lang == "en"
     chips = "".join(f'<span class="chip">{esc(c)}</span>' for c in [p["id"], p["category"]] + p["capabilities"])
     protocols = p.get("protocols", [])
@@ -1198,22 +1228,26 @@ def _plugin_capability_fragment(lang: str) -> str:
 
 
 def _page_plugins(lang: str, href) -> str:
+    import plugin_portal,sys
+    return plugin_portal.page(lang,href,sys.modules[__name__])
+
+def _page_plugins_legacy(lang: str, href) -> str:
     en = lang == "en"
     cat_rows = [[f'<span class="mono">{k}</span>', v[lang]] for k, v in PLUGIN_CATEGORIES]
     return (
         f'<section><h1>{"Plugins" if en else "插件"}</h1>'
         + f'<p class="lead">{"Three official plugins ship with the project, alongside the runtime and bootstrap infrastructure. "
-           "The core remains protocol-agnostic."
-           if en else "项目提供三个官方插件，另有运行时与基础装配模块。核心本身不认识任何具体协议。"}</p></section>'
+           "The core can download HTTP by itself; the plugin runtime is protocol-agnostic."
+           if en else "项目提供三个官方插件，另有运行时与基础装配模块。核心可独立下载 HTTP；插件运行时是协议无关的机制。"}</p></section>'
         + section("Official plugins" if en else "官方插件", plugin_cards(lang))
         + _plugin_capability_fragment(lang)
         + section(
             "Plugin categories" if en else "插件分类",
             (
-                "<p>A plugin declares one category in its manifest. The category says what it is allowed "
-                "to plug into — nothing else.</p>"
+                "<p>A plugin declares one category in its manifest. Category describes intended role, not authorization. "
+                "Extensions and permissions are separate.</p>"
                 if en
-                else "<p>插件在清单里声明一个分类。分类只说明它能接到哪里，不说明别的。</p>"
+                else "<p>插件在清单里声明分类；分类描述用途和发现，不授予权限。实际扩展点与能力独立判定。</p>"
             )
             # 分类台账碎片：六条分类 + 各自的 id，与文档页的分类表同源
             + fragments.readout(
@@ -1223,9 +1257,9 @@ def _page_plugins(lang: str, href) -> str:
                     for k, v in PLUGIN_CATEGORIES
                 ],
                 (
-                    "The category is the whole of the runtime's authorization: it decides which extension points the plugin may register."
+                    "Category identifies the intended role and supports discovery; it is not a permission grant or sandbox."
                     if en
-                    else "分类就是这个运行时的全部授权依据：它决定插件可以注册哪些扩展点。"
+                    else "分类用于发现和描述，不是权限或沙箱边界。"
                 ),
             ),
         )
@@ -1262,9 +1296,9 @@ def _page_plugins(lang: str, href) -> str:
                 "turbodl-plugin.json",
                 json.dumps(MANIFEST_EXAMPLE, indent=2, ensure_ascii=False),
                 (
-                    "Six required fields, one category, one entry point. The reference page lists every field and its allowed values."
+                    "Seven required top-level fields in the current JSON schema. The reference page lists every field and its allowed values."
                     if en
-                    else "六个必填字段、一个分类、一个入口。参考页列了每个字段与允许的取值。"
+                    else "当前 JSON Schema 有七个顶层必填字段。参考页列了每个字段与允许的取值。"
                 ),
             ),
         )
@@ -1272,14 +1306,14 @@ def _page_plugins(lang: str, href) -> str:
             "Safety, stated plainly" if en else "关于安全，说清楚",
             note(
                 (
-                    "There is <strong>no signing or verification pipeline</strong> in this project, so the "
-                    "site claims none. A plugin from this repository comes from this repository; a plugin "
-                    "from anywhere else is someone else's code, and the category list above is the whole of "
-                    "what the runtime enforces."
+                    "The website does not independently verify plugin signatures or code safety; the "
+                    "official artifact checksums describe file bytes only. A plugin "
+                    "from anywhere else is someone else's code. Category does not grant capabilities. "
+                    "JS capability gates and native in-process privileges are different."
                     if en
-                    else "本项目<strong>没有签名与验证流程</strong>，所以本站不声称有。"
+                    else "本站不独立验证插件签名或代码安全；发行 SHA-256 只核对文件字节。"
                     "来自本仓库的插件就是来自本仓库；来自别处的代码就是别人的代码 —— "
-                    "运行时能强制的东西，就是上面那张分类表。"
+                    "分类用于发现和表达用途；它不是权限授予，也不是沙箱边界。"
                 ),
                 "warn",
             ),
@@ -1288,6 +1322,10 @@ def _page_plugins(lang: str, href) -> str:
 
 
 def _page_docs(lang: str, href) -> str:
+    import docs_portal,sys
+    return docs_portal.page(lang,href,sys.modules[__name__])
+
+def _page_docs_legacy(lang: str, href) -> str:
     """文档中心：先给最短的上手路径，再把全部文档列出来。"""
     en = lang == "en"
     groups = []
@@ -1353,7 +1391,7 @@ def _page_docs(lang: str, href) -> str:
             f'<div class="manual-nav-group"><span>{esc(label[lang])}</span><ul>{"".join(items)}</ul></div>'
         )
     manual_nav = (
-        '<details class="manual-nav" open>'
+        '<details class="manual-nav">'
         f'<summary>{"Manual index" if en else "手册目录"}</summary>'
         + "".join(manual_links)
         + "</details>"
@@ -1367,6 +1405,7 @@ def _page_docs(lang: str, href) -> str:
             else '<p class="lead">每一页都对应仓库里的一个文件，与 GitHub 同源渲染。'
             "左侧目录负责结构，每篇文档都保留源文件与原始文件入口。</p>"
         )
+        + f'<button class="btn" type="button" data-site-find-open hidden>{"Search documentation" if en else "查找文档章节"}</button>'
         + "</section>"
         + '<div class="manual-shell"><aside class="manual-aside">'
         + manual_nav
@@ -1593,6 +1632,10 @@ def _release_pipeline(lang: str) -> str:
 
 
 def _page_changelog(lang: str, href) -> str:
+    import sys, download_portal
+    return download_portal.history(lang,href,sys.modules[__name__])
+
+def _page_changelog_legacy(lang: str, href) -> str:
     en = lang == "en"
     entries = []
     for r in RELEASES[:12]:
@@ -1678,6 +1721,10 @@ def _page_changelog(lang: str, href) -> str:
 
 
 def _page_community(lang: str, href) -> str:
+    import community_portal,sys
+    return community_portal.community(lang,href,sys.modules[__name__])
+
+def _page_community_legacy(lang: str, href) -> str:
     en = lang == "en"
     if en:
         issue = (
@@ -1745,7 +1792,7 @@ def _page_community(lang: str, href) -> str:
             + fragments.readout(
                 "the checklist" if en else "检查清单",
                 [
-                    ("./gradlew test + native gate", f"{JVM_TEST_COUNT} JVM + {NATIVE_TEST_COUNT} native {'cases, 0 failed' if en else '项用例，0 失败'}"),
+                    ("./gradlew test + native gate", TESTED[lang]),
                     ("dependency direction", "runtime → core" if en else "runtime → core（绝不反向）"),
                     ("plugin manifest", "turbodl-plugin.schema.json" if en else "turbodl-plugin.schema.json"),
                     ("docs", "one file in the repository per page" if en else "官网每一页 = 仓库里的一个文件"),
@@ -2136,6 +2183,10 @@ def _privacy_sections(lang: str) -> str:
 
 
 def _page_legal(lang: str, href) -> str:
+    import community_portal,sys
+    return community_portal.legal(lang,href,sys.modules[__name__])
+
+def _page_legal_legacy(lang: str, href) -> str:
     """协议与说明的入口页。"""
     en = lang == "en"
     items = []
